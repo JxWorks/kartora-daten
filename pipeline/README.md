@@ -18,7 +18,7 @@ eigenen Rechner oder als GitHub-Workflow. Die fertigen Dateien landen als Releas
 
 ## Voraussetzungen
 
-- **Java 21+** (für Planetiler, die Datei lädt das Skript selbst)
+- **Java 25+** (für Planetiler, die Datei lädt das Skript selbst)
 - **osmium-tool** (`brew install osmium-tool`)
 - **Python 3** mit `pip install shapely osmium`
 - ca. **60 GB** freier Speicher und **16 GB RAM** für ganz Deutschland

@@ -31,7 +31,7 @@ jobs:
       version: ${{ steps.p.outputs.version }}
       tag: ${{ steps.p.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Länder bestimmen, Release-Entwurf anlegen
         id: p
         run: |
@@ -56,7 +56,7 @@ jobs:
       matrix:
         country: ${{ fromJson(needs.plan.outputs.countries) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Platz schaffen
         run: |
@@ -68,7 +68,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 25
 
       - uses: actions/setup-python@v6
         with:
@@ -102,7 +102,7 @@ jobs:
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Manifest zusammenführen und veröffentlichen
         run: |
           tag="${{ needs.plan.outputs.tag }}"

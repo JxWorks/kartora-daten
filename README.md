@@ -32,7 +32,7 @@ Steht in `pipeline/`, siehe [pipeline/README.md](pipeline/README.md). Lokal geht
 
 ```bash
 cd pipeline
-pip install shapely osmium            # plus osmium-tool und Java 21
+pip install shapely osmium            # plus osmium-tool und Java 25
 COUNTRY=de REGIONS=hb ./scripts/build.sh   # Test mit Bremen
 COUNTRY=de ./scripts/build.sh              # ganz Deutschland (~60 GB Platz, 16 GB RAM)
 COUNTRY=at ./scripts/build.sh              # Österreich

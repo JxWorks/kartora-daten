@@ -8,7 +8,7 @@
 #
 # Ergebnis in dist/: <region>.map.mbtiles, <region>.graph.sqlite, <region>.search.sqlite,
 # base-<land>.map.mbtiles (Übersicht) und part-<land>.json (Teil des Manifests).
-# Benötigt: curl, python3 (shapely, osmium), osmium-tool, Java 21+
+# Benötigt: curl, python3 (shapely, osmium), osmium-tool, Java 25+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
