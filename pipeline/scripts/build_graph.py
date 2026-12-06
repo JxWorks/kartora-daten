@@ -148,7 +148,7 @@ def lanes_for(tags, oneway_fwd, oneway_bwd):
 class Ways(osmium.SimpleHandler):
     def __init__(self):
         super().__init__()
-        self.ways = []          # (way_id, flags, speed, cls, maxspeed, name, refs, lats, lons, lanes_fwd, lanes_bwd)
+        self.ways = []          # (way_id, flags, speed, cls, maxspeed, name, refs, lats, lons, lanes_fwd, lanes_bwd, dest)
         self.use = Counter()
         self.restrictions = []  # (from_way, via_node, to_way, only)
 
@@ -186,7 +186,11 @@ class Ways(osmium.SimpleHandler):
             name = f"{tags['ref']} {tags['name']}"
         oneway = tags.get("oneway")
         lf, lb = lanes_for(tags, oneway in ("yes", "1", "true"), oneway == "-1")
-        self.ways.append((w.id, *c, name, refs, lats, lons, lf, lb))
+        # Wegweiser (Autobahn-Ausfahrten, Zubringer): "A1|Hamburg;Bremen"
+        dref = tags.get("destination:ref") or tags.get("destination:ref:forward") or ""
+        dname = tags.get("destination") or tags.get("destination:forward") or ""
+        dest = f"{dref}|{dname}"[:200] if (dref or dname) else None
+        self.ways.append((w.id, *c, name, refs, lats, lons, lf, lb, dest))
         for r in refs:
             self.use[r] += 1
         self.use[refs[0]] += 1   # Enden sind immer Knoten
@@ -220,13 +224,13 @@ def main():
         CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL);
         CREATE TABLE edges (id INTEGER PRIMARY KEY, way INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL,
             flags INTEGER NOT NULL, dist REAL NOT NULL, speed INTEGER NOT NULL, cls INTEGER NOT NULL,
-            name INTEGER NOT NULL, maxspeed INTEGER NOT NULL DEFAULT 0, lanes_fwd TEXT, lanes_bwd TEXT, geom BLOB NOT NULL);
+            name INTEGER NOT NULL, maxspeed INTEGER NOT NULL DEFAULT 0, lanes_fwd TEXT, lanes_bwd TEXT, dest TEXT, geom BLOB NOT NULL);
         CREATE TABLE restrictions (from_way INTEGER NOT NULL, via INTEGER NOT NULL, to_way INTEGER NOT NULL, only INTEGER NOT NULL);
     """)
     names = {"": 0}
     nodes = {}
     edge_rows = []
-    for way_id, flags, speed, cls, maxspeed, name, refs, lats, lons, lanes_fwd, lanes_bwd in h.ways:
+    for way_id, flags, speed, cls, maxspeed, name, refs, lats, lons, lanes_fwd, lanes_bwd, dest in h.ways:
         if name not in names:
             names[name] = len(names)
         nid = names[name]
@@ -246,12 +250,12 @@ def main():
                     nodes[refs[j]] = (lats[j] / 1e6, lons[j] / 1e6)
                 # Spuren nur am Kantenende (vor der Kreuzung) sinnvoll; hier je Kante mitgeben
                 edge_rows.append((way_id, refs[start], refs[i], flags, round(dist, 1), speed, cls, nid, maxspeed,
-                                  lanes_fwd or None, lanes_bwd or None, struct.pack(f"<{len(pts)}i", *pts)))
+                                  lanes_fwd or None, lanes_bwd or None, dest, struct.pack(f"<{len(pts)}i", *pts)))
                 start = i
         if len(edge_rows) > 50000:
-            db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,lanes_fwd,lanes_bwd,geom) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", edge_rows)
+            db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,lanes_fwd,lanes_bwd,dest,geom) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", edge_rows)
             edge_rows.clear()
-    db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,lanes_fwd,lanes_bwd,geom) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", edge_rows)
+    db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,lanes_fwd,lanes_bwd,dest,geom) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", edge_rows)
     db.executemany("INSERT INTO nodes VALUES (?,?,?)", ((k, v[0], v[1]) for k, v in nodes.items()))
     db.executemany("INSERT INTO names VALUES (?,?)", ((v, k) for k, v in names.items()))
     db.executemany("INSERT INTO restrictions VALUES (?,?,?,?)",
