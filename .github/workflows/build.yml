@@ -115,10 +115,27 @@ jobs:
         run: |
           tag="${{ needs.plan.outputs.tag }}"
           mkdir -p dist
-          gh release download "$tag" --pattern 'part-*.json' --dir dist
+          gh release download "$tag" --pattern 'part-*.json' --dir dist || true
+          # Land fehlgeschlagen? Dann dessen Pakete aus dem bisherigen Release weiterverwenden
+          # (die Links im Manifest zeigen auf das alte Release, das beim Aufräumen erhalten bleibt).
+          complete=yes
+          if [ -z "${{ inputs.regions }}" ]; then
+            prev=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+            for c in $(echo '${{ needs.plan.outputs.countries }}' | python3 -c "import json,sys;print(' '.join(json.load(sys.stdin)))"); do
+              [ -f "dist/part-$c.json" ] && continue
+              if [ -n "$prev" ] && gh release download "$prev" --pattern "part-$c.json" --dir dist 2>/dev/null; then
+                echo "Land $c: Pakete aus $prev übernommen"
+              else
+                echo "Land $c fehlt (neu und fehlgeschlagen)"; complete=partial
+              fi
+            done
+          fi
+          ls dist
           python3 pipeline/scripts/make_manifest.py merge --dist dist --version "${{ needs.plan.outputs.version }}"
           gh release upload "$tag" dist/manifest.json --clobber
-          if [ -z "${{ inputs.regions }}" ] && [ "${{ needs.country.result }}" = "success" ]; then
+          # Neueste Version wird es bei jedem vollständigen Lauf, in dem mindestens ein Land neu gebaut wurde;
+          # ein neues Land, das noch nie geklappt hat, fehlt dann eben bis zum nächsten Lauf.
+          if [ -z "${{ inputs.regions }}" ] && ls dist/part-*.json >/dev/null 2>&1 && [ "${{ needs.country.result }}" != "cancelled" ]; then
             # Vollständiger Lauf: wird die neueste Version, die die App lädt
             gh release edit "$tag" --draft=false --latest
           else
@@ -126,9 +143,9 @@ jobs:
             gh release edit "$tag" --draft=false --prerelease --latest=false
           fi
 
-      - name: Alte Releases aufräumen (die letzten 3 vollständigen bleiben)
+      - name: Alte Releases aufräumen (die letzten 4 vollständigen bleiben)
         if: inputs.regions == ''
         run: |
           gh release list --limit 100 --json tagName,isPrerelease,isDraft,createdAt \
-            --jq '[.[] | select(.isPrerelease == false and .isDraft == false)] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+            --jq '[.[] | select(.isPrerelease == false and .isDraft == false)] | sort_by(.createdAt) | reverse | .[4:] | .[].tagName' |
           while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

@@ -126,7 +126,9 @@
         {
           "id": "nl",
           "path": "europe/netherlands",
-          "name": "Niederlande"
+          "name": "Niederlande",
+          "admin_level": 3,
+          "osm_name": "Nederland"
         }
       ]
     },
