@@ -8,7 +8,10 @@ Ausgabe: SQLite mit
   edges(id INTEGER PRIMARY KEY, way INTEGER, a INTEGER, b INTEGER, flags INTEGER,
         dist REAL  -- Meter, speed INTEGER  -- km/h Auto (für Fahrzeit), cls INTEGER, name INTEGER,
         maxspeed INTEGER  -- erlaubtes Tempo laut OSM (0 = unbekannt/keins, 7 = Schrittgeschw.),
+        lanes_fwd TEXT, lanes_bwd TEXT  -- Fahrspuren (OSM turn:lanes) je Richtung, z. B. "left|through|right",
         geom BLOB  -- int32-Paare (lat*1e6, lon*1e6) little-endian, inkl. a und b)
+
+  restrictions(from_way, via, to_way, only)  -- Abbiegeverbote/-gebote fürs Auto (OSM type=restriction)
 
 Knoten sind nur Kreuzungen und Wegenden; Zwischenpunkte stecken in geom.
 Weil die Knoten-IDs echte OSM-IDs sind, kann die App die Netze mehrerer
@@ -135,11 +138,34 @@ def classify(tags):
     return flags, speed, cls, speed_limit(tags, hw) if flags & (CAR_FWD | CAR_BWD) else 0
 
 
+def lanes_for(tags, oneway_fwd, oneway_bwd):
+    """Fahrspuren je Richtung (Wegrichtung = vorwärts)."""
+    fwd = tags.get("turn:lanes:forward") or (tags.get("turn:lanes") if not oneway_bwd else None)
+    bwd = tags.get("turn:lanes:backward") or (tags.get("turn:lanes") if oneway_bwd else None)
+    return (fwd or "").strip(), (bwd or "").strip()
+
+
 class Ways(osmium.SimpleHandler):
     def __init__(self):
         super().__init__()
-        self.ways = []          # (way_id, flags, speed, cls, maxspeed, name, refs, lats, lons)
+        self.ways = []          # (way_id, flags, speed, cls, maxspeed, name, refs, lats, lons, lanes_fwd, lanes_bwd)
         self.use = Counter()
+        self.restrictions = []  # (from_way, via_node, to_way, only)
+
+    def relation(self, r):
+        tags = {t.k: t.v for t in r.tags}
+        if tags.get("type") != "restriction":
+            return
+        kind = tags.get("restriction:motorcar") or tags.get("restriction")
+        if not kind or not (kind.startswith("no_") or kind.startswith("only_")):
+            return
+        if "motorcar" in (tags.get("except") or "") or "motor_vehicle" in (tags.get("except") or ""):
+            return
+        frm = [m.ref for m in r.members if m.role == "from" and m.type == "w"]
+        to = [m.ref for m in r.members if m.role == "to" and m.type == "w"]
+        via = [m.ref for m in r.members if m.role == "via" and m.type == "n"]
+        if len(frm) == 1 and len(to) == 1 and len(via) == 1:   # Via-Wege (selten) werden ignoriert
+            self.restrictions.append((frm[0], via[0], to[0], 1 if kind.startswith("only_") else 0))
 
     def way(self, w):
         tags = {t.k: t.v for t in w.tags}
@@ -158,7 +184,9 @@ class Ways(osmium.SimpleHandler):
         name = tags.get("name") or tags.get("ref") or ""
         if tags.get("ref") and tags.get("name") and c[2] <= 3:  # c[2] = Klasse
             name = f"{tags['ref']} {tags['name']}"
-        self.ways.append((w.id, *c, name, refs, lats, lons))
+        oneway = tags.get("oneway")
+        lf, lb = lanes_for(tags, oneway in ("yes", "1", "true"), oneway == "-1")
+        self.ways.append((w.id, *c, name, refs, lats, lons, lf, lb))
         for r in refs:
             self.use[r] += 1
         self.use[refs[0]] += 1   # Enden sind immer Knoten
@@ -192,12 +220,13 @@ def main():
         CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL);
         CREATE TABLE edges (id INTEGER PRIMARY KEY, way INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL,
             flags INTEGER NOT NULL, dist REAL NOT NULL, speed INTEGER NOT NULL, cls INTEGER NOT NULL,
-            name INTEGER NOT NULL, maxspeed INTEGER NOT NULL DEFAULT 0, geom BLOB NOT NULL);
+            name INTEGER NOT NULL, maxspeed INTEGER NOT NULL DEFAULT 0, lanes_fwd TEXT, lanes_bwd TEXT, geom BLOB NOT NULL);
+        CREATE TABLE restrictions (from_way INTEGER NOT NULL, via INTEGER NOT NULL, to_way INTEGER NOT NULL, only INTEGER NOT NULL);
     """)
     names = {"": 0}
     nodes = {}
     edge_rows = []
-    for way_id, flags, speed, cls, maxspeed, name, refs, lats, lons in h.ways:
+    for way_id, flags, speed, cls, maxspeed, name, refs, lats, lons, lanes_fwd, lanes_bwd in h.ways:
         if name not in names:
             names[name] = len(names)
         nid = names[name]
@@ -215,22 +244,26 @@ def main():
                         dist += haversine(lats[j - 1] / 1e6, lons[j - 1] / 1e6, lats[j] / 1e6, lons[j] / 1e6)
                 for j in (start, i):
                     nodes[refs[j]] = (lats[j] / 1e6, lons[j] / 1e6)
+                # Spuren nur am Kantenende (vor der Kreuzung) sinnvoll; hier je Kante mitgeben
                 edge_rows.append((way_id, refs[start], refs[i], flags, round(dist, 1), speed, cls, nid, maxspeed,
-                                  struct.pack(f"<{len(pts)}i", *pts)))
+                                  lanes_fwd or None, lanes_bwd or None, struct.pack(f"<{len(pts)}i", *pts)))
                 start = i
         if len(edge_rows) > 50000:
-            db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,geom) VALUES (?,?,?,?,?,?,?,?,?,?)", edge_rows)
+            db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,lanes_fwd,lanes_bwd,geom) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", edge_rows)
             edge_rows.clear()
-    db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,geom) VALUES (?,?,?,?,?,?,?,?,?,?)", edge_rows)
+    db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,lanes_fwd,lanes_bwd,geom) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", edge_rows)
     db.executemany("INSERT INTO nodes VALUES (?,?,?)", ((k, v[0], v[1]) for k, v in nodes.items()))
     db.executemany("INSERT INTO names VALUES (?,?)", ((v, k) for k, v in names.items()))
+    db.executemany("INSERT INTO restrictions VALUES (?,?,?,?)",
+                   (r for r in h.restrictions if r[1] in nodes))
     n_edges = db.execute("SELECT count(*) FROM edges").fetchone()[0]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
-        ("name", a.name), ("schema", "2"), ("nodes", str(len(nodes))), ("edges", str(n_edges))])
+        ("name", a.name), ("schema", "3"), ("nodes", str(len(nodes))), ("edges", str(n_edges))])
+    n_restr = db.execute("SELECT count(*) FROM restrictions").fetchone()[0]
     db.commit()
     db.execute("VACUUM")
     db.close()
-    print(f"    {len(nodes)} Knoten, {n_edges} Kanten -> {out}")
+    print(f"    {len(nodes)} Knoten, {n_edges} Kanten, {n_restr} Abbiegeregeln -> {out}")
 
 
 if __name__ == "__main__":
