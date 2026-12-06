@@ -37,8 +37,9 @@ jobs:
         run: |
           python3 pipeline/scripts/config_tool.py check
           countries=$(python3 pipeline/scripts/config_tool.py matrix "${{ inputs.regions }}")
-          v=$(date +%Y-%m-%d)
-          if [ -n "${{ inputs.regions }}" ]; then v="$v-test-$(echo '${{ inputs.regions }}' | tr ',' '-')"; fi
+          # Uhrzeit im Namen: ein zweiter Lauf am selben Tag löscht nie das Release, das die App gerade nutzt
+          v=$(date +%Y-%m-%d-%H%M)
+          if [ -n "${{ inputs.regions }}" ]; then v="$(date +%Y-%m-%d)-test-$(echo '${{ inputs.regions }}' | tr ',' '-')"; fi
           tag="daten-$v"
           echo "countries=$countries" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
