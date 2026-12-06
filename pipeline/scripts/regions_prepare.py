@@ -55,7 +55,7 @@ def write_geojson(path: Path, geom, props):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", required=True)
+    ap.add_argument("--config", required=True, help="Land als JSON (von config_tool.py country)")
     ap.add_argument("--poly-dir", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--pbf-out-dir", required=True)
@@ -68,7 +68,7 @@ def main():
     extracts = []
     all_buffers = []
     for r in cfg["regions"]:
-        exact = parse_poly(Path(a.poly_dir) / f"{r['slug']}.poly")
+        exact = parse_poly(Path(a.poly_dir) / f"{r['id']}.poly")
         buf = buffer_km(exact, a.buffer_km)
         all_buffers.append(buf)
         write_geojson(out / f"{r['id']}.exact.geojson", exact, {"id": r["id"], "name": r["name"]})
@@ -83,7 +83,7 @@ def main():
     country = unary_union(all_buffers)
     if isinstance(country, Polygon):
         country = MultiPolygon([country])
-    write_geojson(out / "country.buffer.geojson", country, {"id": "base"})
+    write_geojson(out / "country.buffer.geojson", country, {"id": "base-" + cfg["id"]})
 
     (out / "osmium-extract.json").write_text(json.dumps(
         {"directory": str(Path(a.pbf_out_dir).resolve()), "extracts": extracts}, indent=2))

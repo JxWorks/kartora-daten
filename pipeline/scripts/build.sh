@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# Kartora-Datenpipeline: OSM Deutschland -> Pakete pro Bundesland
+# Kartora-Datenpipeline: OSM -> Offline-Pakete eines Landes (pro Region: Karte, Straßennetz, Suche)
 #
-#   ./scripts/build.sh                      # alles bauen (ganz Deutschland)
-#   REGIONS=hb ./scripts/build.sh           # nur Bremen (Test)
+#   COUNTRY=de ./scripts/build.sh                  # Deutschland (alle Bundesländer)
+#   COUNTRY=de REGIONS=hb ./scripts/build.sh       # nur Bremen (schneller Test)
+#   COUNTRY=at ./scripts/build.sh                  # Österreich
 #   ./scripts/build.sh --skip-download --only map,search
 #
+# Ergebnis in dist/: <region>.map.mbtiles, <region>.graph.sqlite, <region>.search.sqlite,
+# base-<land>.map.mbtiles (Übersicht) und part-<land>.json (Teil des Manifests).
 # Benötigt: curl, python3 (shapely, osmium), osmium-tool, Java 21+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CONFIG="${CONFIG:-$ROOT/config/regions.json}"
-WORK="${WORK:-$ROOT/work}"
+COUNTRY="${COUNTRY:-de}"
+REGIONS="${REGIONS:-}"
+WORK="${WORK:-$ROOT/work/$COUNTRY}"
 DIST="${DIST:-$ROOT/dist}"
-BUFFER_KM="${BUFFER_KM:-10}"          # Rand der Nachbarländer in Karte + Straßennetz
-BASE_MAXZOOM="${BASE_MAXZOOM:-7}"     # Übersichtskarte (immer in der App)
+BUFFER_KM="${BUFFER_KM:-10}"          # Rand der Nachbarregionen in Karte + Straßennetz
+BASE_MAXZOOM="${BASE_MAXZOOM:-7}"     # Übersichtskarte
 MAXZOOM="${MAXZOOM:-14}"
 JAVA_MEM="${JAVA_MEM:-8g}"
-VERSION="${VERSION:-$(date +%Y-%m-%d)}"
-PARALLEL="${PARALLEL:-3}"             # Länder gleichzeitig (Straßennetz, Suche)
+PARALLEL="${PARALLEL:-3}"             # Regionen gleichzeitig (Straßennetz, Suche)
 FILE_PREFIX="${FILE_PREFIX:-}"        # z. B. https://github.com/<owner>/<repo>/releases/download/<tag>/
 
 SKIP_DOWNLOAD=0
@@ -36,58 +39,56 @@ step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 PY="python3"
 S="$ROOT/scripts"
 mkdir -p "$WORK"/{poly,regions,pbf} "$DIST"
-COUNTRY_PBF="$WORK/source.osm.pbf"
 
-# Optional nur bestimmte Länder bauen (bei genau einem Land wird nur dieses als Quelle geladen)
-if [[ -n "${REGIONS:-}" ]]; then
-  $PY - "$CONFIG" "$REGIONS" "$WORK/regions.selected.json" <<'PYEOF'
-import json, sys
-cfg = json.load(open(sys.argv[1])); want = sys.argv[2].split(",")
-cfg["regions"] = [r for r in cfg["regions"] if r["id"] in want]
-if not cfg["regions"]: sys.exit("REGIONS passt zu keinem Eintrag in regions.json")
-if len(cfg["regions"]) == 1:
-    cfg["country_pbf"] = f'{cfg["geofabrik_base"]}/{cfg["regions"][0]["slug"]}-latest.osm.pbf'
-json.dump(cfg, open(sys.argv[3], "w"), ensure_ascii=False)
-PYEOF
-  CONFIG="$WORK/regions.selected.json"
-fi
-IDS=$($PY -c "import json;print(' '.join(r['id'] for r in json.load(open('$CONFIG'))['regions']))")
-SLUGS=$($PY -c "import json;print(' '.join(r['slug'] for r in json.load(open('$CONFIG'))['regions']))")
-GF_BASE=$($PY -c "import json;print(json.load(open('$CONFIG'))['geofabrik_base'])")
-GF_PBF=$($PY -c "import json;print(json.load(open('$CONFIG'))['country_pbf'])")
+# Land (ggf. auf einzelne Regionen gefiltert) aus der Konfiguration
+$PY "$S/config_tool.py" country "$COUNTRY" "$REGIONS" > "$WORK/country.json"
+cfg() { $PY -c "import json,sys;c=json.load(open('$WORK/country.json'));print($1)"; }
+IDS=$(cfg "' '.join(r['id'] for r in c['regions'])")
+GEOFABRIK=$(cfg "c['geofabrik']")
+MIRROR_EX=$(cfg "c['mirror_extracts']")
+MIRROR_POLY=$(cfg "c['mirror_polygons']")
+# Quelle: das ganze Land – bei genau einer ausgewählten Region nur diese (schneller Test)
+SRC_PATH=$(cfg "c['regions'][0]['path'] if '$REGIONS' and len(c['regions'])==1 else c['path']")
+SOURCE_PBF="$WORK/source.osm.pbf"
+echo "Land: $COUNTRY · Regionen: $IDS · Quelle: $SRC_PATH"
+
+fetch() { # fetch <ziel> <url> [<ausweich-url>]
+  curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 -o "$1" "$2" && return 0
+  [[ -n "${3:-}" ]] || return 1
+  echo "  -> Ausweichquelle: $3"
+  curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 -o "$1" "$3"
+}
 
 # ---------------------------------------------------------------- 1. Download
 if [[ $SKIP_DOWNLOAD -eq 0 ]]; then
-  step "Lade OSM-Daten ($GF_PBF)"
-  curl -fL --retry 3 -o "$COUNTRY_PBF" "$GF_PBF"
-  expected=$(curl -fsL "$GF_PBF.md5" | cut -d' ' -f1)
-  actual=$(md5sum "$COUNTRY_PBF" | cut -d' ' -f1)
-  [[ "$expected" == "$actual" ]] || { echo "MD5 stimmt nicht – Download beschädigt"; exit 1; }
-  step "Lade Landesgrenzen (.poly)"
-  for slug in $SLUGS; do
-    curl -fsL --retry 3 -o "$WORK/poly/$slug.poly" "$GF_BASE/$slug.poly"
+  step "Lade OSM-Daten ($SRC_PATH)"
+  fetch "$SOURCE_PBF" "$GEOFABRIK/$SRC_PATH-latest.osm.pbf" "$MIRROR_EX/$SRC_PATH-latest.osm.pbf"
+  osmium fileinfo "$SOURCE_PBF" > /dev/null || { echo "Download beschädigt"; exit 1; }
+  step "Lade Grenzen (.poly)"
+  for id in $IDS; do
+    path=$(cfg "next(r['path'] for r in c['regions'] if r['id']=='$id')")
+    fetch "$WORK/poly/$id.poly" "$GEOFABRIK/$path.poly" "$MIRROR_POLY/$path.poly"
   done
 fi
-OSM_TS=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$COUNTRY_PBF" 2>/dev/null || true)
+OSM_TS=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$SOURCE_PBF" 2>/dev/null || true)
 
 # ------------------------------------------------------- 2. Grenzen + Puffer
 step "Bereite Regionen vor (Puffer ${BUFFER_KM} km)"
-$PY "$S/regions_prepare.py" --config "$CONFIG" --poly-dir "$WORK/poly" \
+$PY "$S/regions_prepare.py" --config "$WORK/country.json" --poly-dir "$WORK/poly" \
   --out-dir "$WORK/regions" --pbf-out-dir "$WORK/pbf" --buffer-km "$BUFFER_KM"
 
 # ------------------------------------------------------------- 3. Karte
 if want map; then
   step "Rendere Vektorkacheln (Planetiler, z0–$MAXZOOM)"
-  if [[ ! -f "$WORK/planetiler.jar" ]]; then
-    curl -fL -o "$WORK/planetiler.jar" \
-      https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
+  if [[ ! -f "$ROOT/work/planetiler.jar" ]]; then
+    fetch "$ROOT/work/planetiler.jar" https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
   fi
-  java -Xmx"$JAVA_MEM" -jar "$WORK/planetiler.jar" \
-    --osm_path="$COUNTRY_PBF" --output="$WORK/all.mbtiles" \
-    --download --download_dir="$WORK/sources" --maxzoom="$MAXZOOM" --force
+  java -Xmx"$JAVA_MEM" -jar "$ROOT/work/planetiler.jar" \
+    --osm_path="$SOURCE_PBF" --output="$WORK/all.mbtiles" \
+    --download --download_dir="$ROOT/work/sources" --maxzoom="$MAXZOOM" --force
   step "Übersichtskarte (z0–$BASE_MAXZOOM)"
   $PY "$S/cut_mbtiles.py" "$WORK/all.mbtiles" "$WORK/regions/country.buffer.geojson" \
-    "$DIST/base.map.mbtiles" --minzoom 0 --maxzoom "$BASE_MAXZOOM" --name base
+    "$DIST/base-$COUNTRY.map.mbtiles" --minzoom 0 --maxzoom "$BASE_MAXZOOM" --name "base-$COUNTRY"
   for id in $IDS; do
     step "Karte: $id"
     $PY "$S/cut_mbtiles.py" "$WORK/all.mbtiles" "$WORK/regions/$id.buffer.geojson" \
@@ -99,7 +100,7 @@ fi
 # ------------------------------------------------ 4. Straßennetz (Routing)
 if want graph; then
   step "Schneide gepufferte Extrakte (osmium)"
-  osmium extract -c "$WORK/regions/osmium-extract-buffer.json" --overwrite -s smart "$COUNTRY_PBF"
+  osmium extract -c "$WORK/regions/osmium-extract-buffer.json" --overwrite -s smart "$SOURCE_PBF"
   step "Straßennetze (${PARALLEL} parallel)"
   printf '%s\n' $IDS | xargs -P "$PARALLEL" -I{} sh -c \
     "$PY '$S/build_graph.py' '$WORK/pbf/{}.buffer.osm.pbf' '$DIST/{}.graph.sqlite' --name {} && rm -f '$WORK/pbf/{}.buffer.osm.pbf'"
@@ -107,17 +108,17 @@ fi
 
 # ------------------------------------------------------------- 5. Suche
 if want search; then
-  step "Schneide Landes-Extrakte (osmium)"
-  osmium extract -c "$WORK/regions/osmium-extract.json" --overwrite -s smart "$COUNTRY_PBF"
+  step "Schneide Regions-Extrakte (osmium)"
+  osmium extract -c "$WORK/regions/osmium-extract.json" --overwrite -s smart "$SOURCE_PBF"
   step "Suchdatenbanken (${PARALLEL} parallel)"
   printf '%s\n' $IDS | xargs -P "$PARALLEL" -I{} sh -c \
     "$PY '$S/build_search.py' '$WORK/pbf/{}.osm.pbf' '$DIST/{}.search.sqlite' --name {} && rm -f '$WORK/pbf/{}.osm.pbf'"
 fi
 
-# ---------------------------------------------------------- 6. Manifest
-step "Manifest"
-$PY "$S/make_manifest.py" --config "$CONFIG" --dist "$DIST" --regions-dir "$WORK/regions" \
-  --version "$VERSION" --osm-timestamp "$OSM_TS" --file-prefix "$FILE_PREFIX"
+# ------------------------------------------------- 6. Teil-Manifest des Landes
+step "Teil-Manifest"
+$PY "$S/make_manifest.py" part --country "$WORK/country.json" --dist "$DIST" --regions-dir "$WORK/regions" \
+  --osm-timestamp "$OSM_TS" --file-prefix "$FILE_PREFIX"
 
 step "Fertig."
 du -sh "$DIST"/* | sort -k2

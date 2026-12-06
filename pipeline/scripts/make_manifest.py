@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
-"""Schreibt dist/manifest.json – die Liste, die die App lädt, um anzuzeigen,
-welche Bundesländer es gibt, wie groß sie sind und ob ein Update vorliegt."""
+"""Manifest für die App.
+
+  make_manifest.py part  --country country.json --dist dist --regions-dir work/x/regions [--file-prefix URL]
+      -> dist/part-<land>.json  (ein Land: Übersichtskarte + Regionen)
+  make_manifest.py merge --dist dist --version 2026-12-06 [--config config/regions.json]
+      -> dist/manifest.json     (alle part-*.json zusammengeführt)
+
+manifest.json (schema 2):
+  {
+    "schema": 2, "version": "...", "generated": "...", "attribution": "...",
+    "countries": [{"id": "de", "name": "Deutschland", "base": [Datei...]}, ...],
+    "regions":   [{"id": "nw", "country": "de", "name": "...", "bounds": [...], "bytes": 123, "files": [Datei...]}, ...],
+    "base": [Datei...]   # alle Übersichtskarten (für ältere App-Versionen)
+  }
+  Datei = {"kind": "map|graph|search", "path": "<URL oder Name>", "bytes": n, "sha256": "..."}
+"""
 import argparse
 import json
 import sys
@@ -13,53 +27,73 @@ from geo_common import load_geojson_geom, sha256_file  # noqa: E402
 KINDS = (("map", "map.mbtiles"), ("graph", "graph.sqlite"), ("search", "search.sqlite"))
 
 
-FILE_PREFIX = ""
-
-
-def file_entry(dist: Path, name: str, kind: str):
+def file_entry(dist: Path, name: str, kind: str, prefix: str):
     p = dist / name
-    return {"kind": kind, "path": FILE_PREFIX + name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+    return {"kind": kind, "path": prefix + name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--dist", required=True)
-    ap.add_argument("--regions-dir", required=True)
-    ap.add_argument("--version", required=True, help="z. B. 2026-12-05")
-    ap.add_argument("--osm-timestamp", default="")
-    ap.add_argument("--file-prefix", default="",
-                    help="Vor jeden Dateinamen gesetzt, z. B. die Download-Adresse des Releases")
-    a = ap.parse_args()
-    global FILE_PREFIX
-    FILE_PREFIX = a.file_prefix
-
-    cfg = json.loads(Path(a.config).read_text())
+def part(a):
+    country = json.loads(Path(a.country).read_text())
     dist = Path(a.dist)
     regions = []
-    for r in cfg["regions"]:
-        files = [file_entry(dist, f"{r['id']}.{suffix}", kind)
+    for r in country["regions"]:
+        files = [file_entry(dist, f"{r['id']}.{suffix}", kind, a.file_prefix)
                  for kind, suffix in KINDS if (dist / f"{r['id']}.{suffix}").exists()]
         if not files:
             continue
         b = load_geojson_geom(Path(a.regions_dir) / f"{r['id']}.exact.geojson").bounds
         regions.append({
-            "id": r["id"], "name": r["name"],
+            "id": r["id"], "country": country["id"], "name": r["name"],
             "bounds": [round(v, 5) for v in b],
             "bytes": sum(f["bytes"] for f in files),
             "files": files,
         })
+    base_name = f"base-{country['id']}.map.mbtiles"
+    base = [file_entry(dist, base_name, "map", a.file_prefix)] if (dist / base_name).exists() else []
+    out = {"country": {"id": country["id"], "name": country["name"], "base": base},
+           "regions": regions, "osm_timestamp": a.osm_timestamp}
+    (dist / f"part-{country['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=2))
+    print(f"    part-{country['id']}.json: {len(regions)} Regionen")
+
+
+def merge(a):
+    dist = Path(a.dist)
+    order = []
+    if a.config and Path(a.config).exists():
+        order = [c["id"] for c in json.loads(Path(a.config).read_text())["countries"]]
+    parts = [json.loads(p.read_text()) for p in sorted(dist.glob("part-*.json"))]
+    if not parts:
+        sys.exit("Keine part-*.json gefunden")
+    parts.sort(key=lambda p: order.index(p["country"]["id"]) if p["country"]["id"] in order else 999)
     manifest = {
-        "schema": 1,
+        "schema": 2,
         "version": a.version,
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "osm_timestamp": a.osm_timestamp,
+        "osm_timestamp": max((p.get("osm_timestamp") or "") for p in parts),
         "attribution": "© OpenStreetMap-Mitwirkende (ODbL)",
-        "base": [file_entry(dist, "base.map.mbtiles", "map")] if (dist / "base.map.mbtiles").exists() else [],
-        "regions": regions,
+        "countries": [p["country"] for p in parts],
+        "regions": [r for p in parts for r in p["regions"]],
+        "base": [f for p in parts for f in p["country"]["base"]],
     }
     (dist / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
-    print(f"    manifest.json: {len(regions)} Regionen, Version {a.version}")
+    print(f"    manifest.json: {len(manifest['countries'])} Länder, {len(manifest['regions'])} Regionen, Version {a.version}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("part")
+    p.add_argument("--country", required=True)
+    p.add_argument("--dist", required=True)
+    p.add_argument("--regions-dir", required=True)
+    p.add_argument("--osm-timestamp", default="")
+    p.add_argument("--file-prefix", default="")
+    m = sub.add_parser("merge")
+    m.add_argument("--dist", required=True)
+    m.add_argument("--version", required=True)
+    m.add_argument("--config", default=str(Path(__file__).resolve().parent.parent / "config" / "regions.json"))
+    a = ap.parse_args()
+    part(a) if a.cmd == "part" else merge(a)
 
 
 if __name__ == "__main__":

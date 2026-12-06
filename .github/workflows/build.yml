@@ -1,14 +1,15 @@
 name: Kartendaten bauen
 
-# Baut aus OpenStreetMap die Offline-Pakete aller Bundesländer und
-# veröffentlicht sie als Release. Die Kartora-App lädt sie von dort.
+# Baut aus OpenStreetMap die Offline-Pakete aller aktivierten Länder
+# (pipeline/config/regions.json, "enabled": true) und veröffentlicht sie als Release.
+# Die Kartora-App liest das neueste Release – neue Länder erscheinen dort ohne App-Update.
 on:
   schedule:
     - cron: "17 2 3 * *"     # jeden Monat am 3. um 03:17 Uhr (MEZ)
   workflow_dispatch:
     inputs:
       regions:
-        description: "Nur bestimmte Länder (Kürzel, kommagetrennt, z. B. hb). Leer = ganz Deutschland"
+        description: "Leer = alle aktivierten Länder. Sonst Länder-/Regions-Kürzel, z. B. hb (Bremen-Test) oder at"
         default: ""
         required: false
 
@@ -19,10 +20,41 @@ concurrency:
   group: kartendaten
   cancel-in-progress: false
 
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  build:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      countries: ${{ steps.p.outputs.countries }}
+      version: ${{ steps.p.outputs.version }}
+      tag: ${{ steps.p.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Länder bestimmen, Release-Entwurf anlegen
+        id: p
+        run: |
+          python3 pipeline/scripts/config_tool.py check
+          countries=$(python3 pipeline/scripts/config_tool.py matrix "${{ inputs.regions }}")
+          v=$(date +%Y-%m-%d)
+          if [ -n "${{ inputs.regions }}" ]; then v="$v-test-$(echo '${{ inputs.regions }}' | tr ',' '-')"; fi
+          tag="daten-$v"
+          echo "countries=$countries" >> "$GITHUB_OUTPUT"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" --draft --title "Kartendaten $v" \
+            --notes "Offline-Pakete für Kartora. Kartendaten © OpenStreetMap-Mitwirkende, Open Database License (ODbL)."
+
+  country:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        country: ${{ fromJson(needs.plan.outputs.countries) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,12 +65,12 @@ jobs:
           sudo docker image prune --all --force || true
           df -h /
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -48,47 +80,47 @@ jobs:
           sudo apt-get install -y -q osmium-tool
           pip install shapely osmium
 
-      - name: Version festlegen
-        id: v
-        run: |
-          v=$(date +%Y-%m-%d)
-          if [ -n "${{ inputs.regions }}" ]; then v="$v-test-$(echo '${{ inputs.regions }}' | tr ',' '-')"; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-
-      - name: Pipeline ausführen
+      - name: Pipeline ausführen (${{ matrix.country }})
         working-directory: pipeline
         env:
+          COUNTRY: ${{ matrix.country }}
           REGIONS: ${{ inputs.regions }}
-          VERSION: ${{ steps.v.outputs.version }}
-          FILE_PREFIX: https://github.com/${{ github.repository }}/releases/download/daten-${{ steps.v.outputs.version }}/
+          FILE_PREFIX: https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}/
           JAVA_MEM: 10g
           PARALLEL: 3
         run: ./scripts/build.sh
 
-      - name: Größen prüfen (GitHub erlaubt max. 2 GB pro Datei)
+      - name: Größen prüfen und hochladen
         run: |
           ls -la pipeline/dist
           big=$(find pipeline/dist -type f -size +2000M)
-          if [ -n "$big" ]; then echo "Zu groß: $big"; exit 1; fi
+          if [ -n "$big" ]; then echo "Zu groß für GitHub (max. 2 GB): $big"; exit 1; fi
+          gh release upload "${{ needs.plan.outputs.tag }}" pipeline/dist/* --clobber
 
-      - name: Release veröffentlichen
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: daten-${{ steps.v.outputs.version }}
-          name: Kartendaten ${{ steps.v.outputs.version }}
-          # Nur vollständige Läufe werden zur „neuesten“ Version, die die App lädt
-          make_latest: ${{ inputs.regions == '' }}
-          prerelease: ${{ inputs.regions != '' }}
-          body: |
-            Offline-Pakete für Kartora: Karte, Straßennetz und Suche pro Bundesland.
-            Kartendaten © OpenStreetMap-Mitwirkende, Open Database License (ODbL).
-          files: pipeline/dist/*
-
-      - name: Alte Releases aufräumen (die letzten 3 bleiben)
-        if: inputs.regions == ''
-        env:
-          GH_TOKEN: ${{ github.token }}
+  publish:
+    needs: [plan, country]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Manifest zusammenführen und veröffentlichen
         run: |
-          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
-            --jq '[.[] | select(.isPrerelease == false)] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+          tag="${{ needs.plan.outputs.tag }}"
+          mkdir -p dist
+          gh release download "$tag" --pattern 'part-*.json' --dir dist
+          python3 pipeline/scripts/make_manifest.py merge --dist dist --version "${{ needs.plan.outputs.version }}"
+          gh release upload "$tag" dist/manifest.json --clobber
+          if [ -z "${{ inputs.regions }}" ] && [ "${{ needs.country.result }}" = "success" ]; then
+            # Vollständiger Lauf: wird die neueste Version, die die App lädt
+            gh release edit "$tag" --draft=false --latest
+          else
+            # Test oder Teilerfolg: nur als Vorab-Version, die App merkt davon nichts
+            gh release edit "$tag" --draft=false --prerelease --latest=false
+          fi
+
+      - name: Alte Releases aufräumen (die letzten 3 vollständigen bleiben)
+        if: inputs.regions == ''
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,isDraft,createdAt \
+            --jq '[.[] | select(.isPrerelease == false and .isDraft == false)] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
           while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done
