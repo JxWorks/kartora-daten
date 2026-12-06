@@ -52,17 +52,26 @@ SRC_PATH=$(cfg "c['regions'][0]['path'] if '$REGIONS' and len(c['regions'])==1 e
 SOURCE_PBF="$WORK/source.osm.pbf"
 echo "Land: $COUNTRY · Regionen: $IDS · Quelle: $SRC_PATH"
 
-fetch() { # fetch <ziel> <url> [<ausweich-url>]
-  curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 -o "$1" "$2" && return 0
-  [[ -n "${3:-}" ]] || return 1
-  echo "  -> Ausweichquelle: $3"
-  curl -fL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 30 -o "$1" "$3"
+fetch() { # fetch <ziel> <url> [<ausweich-url> ...]  – erste Quelle, die klappt
+  local target="$1"; shift
+  local first=1
+  for url in "$@"; do
+    [[ $first -eq 1 ]] || echo "  -> Ausweichquelle: $url"
+    # Geofabrik lehnt manche Server zeitweise ab: dort länger und öfter versuchen
+    local tries=3; [[ $first -eq 1 ]] && tries=8
+    if curl -fL --retry "$tries" --retry-all-errors --retry-delay 30 --connect-timeout 30 -o "$target" "$url"; then
+      return 0
+    fi
+    first=0
+  done
+  return 1
 }
 
 # ---------------------------------------------------------------- 1. Download
 if [[ $SKIP_DOWNLOAD -eq 0 ]]; then
   step "Lade OSM-Daten ($SRC_PATH)"
-  fetch "$SOURCE_PBF" "$GEOFABRIK/$SRC_PATH-latest.osm.pbf" "$MIRROR_EX/$SRC_PATH-latest.osm.pbf"
+  fetch "$SOURCE_PBF" "$GEOFABRIK/$SRC_PATH-latest.osm.pbf" \
+    "$MIRROR_EX/$SRC_PATH-latest.osm.pbf" "$MIRROR_EX/$SRC_PATH.osm.pbf"
   osmium fileinfo "$SOURCE_PBF" > /dev/null || { echo "Download beschädigt"; exit 1; }
   step "Lade Grenzen (.poly)"
   for id in $IDS; do
