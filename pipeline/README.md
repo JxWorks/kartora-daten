@@ -33,7 +33,7 @@ BUFFER_KM=15 JAVA_MEM=12g ./scripts/build.sh
 ```
 
 Ablauf:
-1. Lädt `germany-latest.osm.pbf` und die 16 Landesgrenzen (`.poly`) von Geofabrik und prüft die MD5-Summe.
+1. Lädt die OSM-Daten des Landes (Geofabrik, sonst Spiegel openstreetmap.fr) und liest die Grenzen der Regionen direkt aus den OSM-Verwaltungsgrenzen (`make_polys.py`).
 2. Legt um jede Landesgrenze einen Puffer (Standard 10 km).
 3. **Karte:** Planetiler rendert *einmal* ganz Deutschland, danach wird pro Land zugeschnitten.
 4. **Straßennetz:** osmium schneidet gepufferte Landes-Extrakte, `build_graph.py` macht daraus das Netz. Die Knoten sind OSM-IDs, deshalb verbinden sich die Netze benachbarter Länder in der App von selbst.

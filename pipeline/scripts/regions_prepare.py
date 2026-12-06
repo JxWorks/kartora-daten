@@ -6,11 +6,15 @@ und eine osmium-extract-Konfiguration für die exakten Landes-Extrakte."""
 import argparse
 import json
 import math
+import sys
 from pathlib import Path
 
 from shapely.affinity import scale
 from shapely.geometry import Polygon, MultiPolygon, mapping
 from shapely.ops import unary_union
+
+sys.path.insert(0, str(Path(__file__).parent))
+from geo_common import load_geojson_geom  # noqa: E402
 
 KM_PER_DEG = 111.32
 
@@ -68,7 +72,8 @@ def main():
     extracts = []
     all_buffers = []
     for r in cfg["regions"]:
-        exact = parse_poly(Path(a.poly_dir) / f"{r['id']}.poly")
+        poly = Path(a.poly_dir) / f"{r['id']}.poly"
+        exact = parse_poly(poly) if poly.exists() else load_geojson_geom(Path(a.poly_dir) / f"{r['id']}.geojson")
         buf = buffer_km(exact, a.buffer_km)
         all_buffers.append(buf)
         write_geojson(out / f"{r['id']}.exact.geojson", exact, {"id": r["id"], "name": r["name"]})

@@ -46,7 +46,6 @@ cfg() { $PY -c "import json,sys;c=json.load(open('$WORK/country.json'));print($1
 IDS=$(cfg "' '.join(r['id'] for r in c['regions'])")
 GEOFABRIK=$(cfg "c['geofabrik']")
 MIRROR_EX=$(cfg "c['mirror_extracts']")
-MIRROR_POLY=$(cfg "c['mirror_polygons']")
 # Quelle: das ganze Land – bei genau einer ausgewählten Region nur diese (schneller Test)
 SRC_PATH=$(cfg "c['regions'][0]['path'] if '$REGIONS' and len(c['regions'])==1 else c['path']")
 SOURCE_PBF="$WORK/source.osm.pbf"
@@ -73,12 +72,12 @@ if [[ $SKIP_DOWNLOAD -eq 0 ]]; then
   fetch "$SOURCE_PBF" "$GEOFABRIK/$SRC_PATH-latest.osm.pbf" \
     "$MIRROR_EX/$SRC_PATH-latest.osm.pbf" "$MIRROR_EX/$SRC_PATH.osm.pbf"
   osmium fileinfo "$SOURCE_PBF" > /dev/null || { echo "Download beschädigt"; exit 1; }
-  step "Lade Grenzen (.poly)"
-  for id in $IDS; do
-    path=$(cfg "next(r['path'] for r in c['regions'] if r['id']=='$id')")
-    fetch "$WORK/poly/$id.poly" "$GEOFABRIK/$path.poly" "$MIRROR_POLY/$path.poly"
-  done
 fi
+
+# Grenzen der Regionen direkt aus den OSM-Daten (unabhängig von Geofabrik)
+step "Grenzen aus OSM lesen"
+osmium tags-filter "$SOURCE_PBF" r/boundary=administrative -o "$WORK/boundaries.osm.pbf" --overwrite
+$PY "$S/make_polys.py" "$WORK/boundaries.osm.pbf" "$WORK/country.json" "$WORK/poly"
 OSM_TS=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$SOURCE_PBF" 2>/dev/null || true)
 
 # ------------------------------------------------------- 2. Grenzen + Puffer
