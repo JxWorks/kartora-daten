@@ -80,6 +80,13 @@ jobs:
           sudo apt-get install -y -q osmium-tool
           pip install shapely osmium
 
+      - name: Zusätzlichen Auslagerungsspeicher anlegen
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 12G /swapfile2 && sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h
+
       - name: Pipeline ausführen (${{ matrix.country }})
         working-directory: pipeline
         env:
@@ -87,7 +94,8 @@ jobs:
           REGIONS: ${{ inputs.regions }}
           FILE_PREFIX: https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}/
           JAVA_MEM: 10g
-          PARALLEL: 3
+          PARALLEL: 2
+          EXTRACT_BATCH: 4
         run: ./scripts/build.sh
 
       - name: Größen prüfen und hochladen

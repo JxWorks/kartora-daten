@@ -21,6 +21,7 @@ BASE_MAXZOOM="${BASE_MAXZOOM:-7}"     # Übersichtskarte
 MAXZOOM="${MAXZOOM:-14}"
 JAVA_MEM="${JAVA_MEM:-8g}"
 PARALLEL="${PARALLEL:-3}"             # Regionen gleichzeitig (Straßennetz, Suche)
+EXTRACT_BATCH="${EXTRACT_BATCH:-4}"   # osmium-Extrakte je Durchlauf
 FILE_PREFIX="${FILE_PREFIX:-}"        # z. B. https://github.com/<owner>/<repo>/releases/download/<tag>/
 
 SKIP_DOWNLOAD=0
@@ -105,10 +106,23 @@ if want map; then
   rm -f "$WORK/all.mbtiles"   # Platz sparen
 fi
 
+
+# osmium extract in Gruppen: alle Bundesländer auf einmal sprengt den Arbeitsspeicher des Runners
+extract_batched() {   # $1 = Konfiguration
+  local cfg="$1" n i
+  n=$($PY -c "import json,sys;print(len(json.load(open(sys.argv[1]))['extracts']))" "$cfg")
+  for ((i=0; i<n; i+=EXTRACT_BATCH)); do
+    $PY -c "import json,sys;c=json.load(open(sys.argv[1]));i=int(sys.argv[2]);b=int(sys.argv[3]);c['extracts']=c['extracts'][i:i+b];json.dump(c,open(sys.argv[4],'w'))" \
+      "$cfg" "$i" "$EXTRACT_BATCH" "$WORK/extract-batch.json"
+    echo "    Extrakte $((i+1))–$(( i+EXTRACT_BATCH < n ? i+EXTRACT_BATCH : n )) von $n"
+    osmium extract -c "$WORK/extract-batch.json" --overwrite -s complete_ways "$SOURCE_PBF"
+  done
+}
+
 # ------------------------------------------------ 4. Straßennetz (Routing)
 if want graph; then
   step "Schneide gepufferte Extrakte (osmium)"
-  osmium extract -c "$WORK/regions/osmium-extract-buffer.json" --overwrite -s smart "$SOURCE_PBF"
+  extract_batched "$WORK/regions/osmium-extract-buffer.json"
   step "Straßennetze (${PARALLEL} parallel)"
   printf '%s\n' $IDS | xargs -P "$PARALLEL" -I{} sh -c \
     "$PY '$S/build_graph.py' '$WORK/pbf/{}.buffer.osm.pbf' '$DIST/{}.graph.sqlite' --name {} && rm -f '$WORK/pbf/{}.buffer.osm.pbf'"
@@ -117,7 +131,7 @@ fi
 # ------------------------------------------------------------- 5. Suche
 if want search; then
   step "Schneide Regions-Extrakte (osmium)"
-  osmium extract -c "$WORK/regions/osmium-extract.json" --overwrite -s smart "$SOURCE_PBF"
+  extract_batched "$WORK/regions/osmium-extract.json"
   step "Suchdatenbanken (${PARALLEL} parallel)"
   printf '%s\n' $IDS | xargs -P "$PARALLEL" -I{} sh -c \
     "$PY '$S/build_search.py' '$WORK/pbf/{}.osm.pbf' '$DIST/{}.search.sqlite' --name {} && rm -f '$WORK/pbf/{}.osm.pbf'"
