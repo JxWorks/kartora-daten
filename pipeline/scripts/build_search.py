@@ -13,7 +13,7 @@ from pathlib import Path
 
 import osmium
 
-PLACE_RANK = {"city": 1, "town": 2, "suburb": 3, "village": 3, "quarter": 4,
+PLACE_RANK = {"city": 1, "town": 2, "borough": 3, "suburb": 3, "village": 3, "quarter": 4, "city_block": 6,
               "hamlet": 5, "neighbourhood": 5, "locality": 6, "isolated_dwelling": 7}
 POI_KEYS = ("amenity", "shop", "tourism", "leisure", "historic", "office", "craft", "healthcare")
 POI_EXTRA = {("railway", "station"), ("railway", "halt"), ("public_transport", "station"),
