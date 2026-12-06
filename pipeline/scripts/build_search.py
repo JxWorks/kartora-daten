@@ -4,6 +4,7 @@
    places_fts(text)  – FTS4-Index, docid = places.id
 kind: place | street | poi | address"""
 import argparse
+import json
 import math
 import re
 import sqlite3
@@ -17,6 +18,12 @@ PLACE_RANK = {"city": 1, "town": 2, "suburb": 3, "village": 3, "quarter": 4,
 POI_KEYS = ("amenity", "shop", "tourism", "leisure", "historic", "office", "craft", "healthcare")
 POI_EXTRA = {("railway", "station"), ("railway", "halt"), ("public_transport", "station"),
              ("highway", "bus_stop"), ("aeroway", "aerodrome"), ("natural", "peak")}
+EXTRA_KEYS = {
+    "hours": ("opening_hours",), "phone": ("phone", "contact:phone"),
+    "web": ("website", "contact:website", "url"), "wheelchair": ("wheelchair",),
+    "cuisine": ("cuisine",), "outdoor": ("outdoor_seating",), "veg": ("diet:vegetarian",),
+    "brand": ("brand",),
+}
 # Gewicht für die Zuordnung „nächster Ort“: Städte ziehen weiter als Dörfer
 TOWN_WEIGHT = {"city": 4.0, "town": 2.0, "village": 1.0}
 STREET_TYPES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
@@ -46,7 +53,7 @@ class Collector(osmium.SimpleHandler):
     def flush(self, force=False):
         if len(self.rows) >= 20000 or (force and self.rows):
             self.db.executemany(
-                "INSERT INTO places(kind,name,detail,category,lat,lon,rank) VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO places(kind,name,detail,category,lat,lon,rank,extra) VALUES (?,?,?,?,?,?,?,?)",
                 self.rows)
             self.n += len(self.rows)
             self.rows.clear()
@@ -58,18 +65,28 @@ class Collector(osmium.SimpleHandler):
             self.towns.append((lat, lon, name, TOWN_WEIGHT[place]))
         if name and place in PLACE_RANK:
             detail = tags.get("is_in:city") or tags.get("addr:city") or ""
-            self.rows.append(("place", name, detail, place, lat, lon, PLACE_RANK[place]))
+            self.rows.append(("place", name, detail, place, lat, lon, PLACE_RANK[place], None))
         elif name and (any(k in tags for k in POI_KEYS) or
                        any(tags.get(k) == v for k, v in POI_EXTRA)):
             cat = next((f"{k}={tags[k]}" for k in POI_KEYS if k in tags), None) or \
                 next(f"{k}={v}" for k, v in POI_EXTRA if tags.get(k) == v)
-            self.rows.append(("poi", name, self.address(tags), cat, lat, lon, 20))
+            self.rows.append(("poi", name, self.address(tags), cat, lat, lon, 20, self.extra(tags)))
         if "addr:housenumber" in tags and ("addr:street" in tags or "addr:place" in tags):
             street = tags.get("addr:street") or tags.get("addr:place")
             self.rows.append(("address", f"{street} {tags['addr:housenumber']}",
                               " ".join(filter(None, (tags.get("addr:postcode"), tags.get("addr:city")))),
-                              None, lat, lon, 30))
+                              None, lat, lon, 30, None))
         self.flush()
+
+    @staticmethod
+    def extra(tags):
+        """Zusatzinfos für die Ort-Ansicht (Öffnungszeiten, Telefon, Website, Merkmale) als JSON."""
+        e = {}
+        for key, names in EXTRA_KEYS.items():
+            v = next((tags[n] for n in names if n in tags), None)
+            if v:
+                e[key] = v[:300]
+        return json.dumps(e, ensure_ascii=False, separators=(",", ":")) if e else None
 
     @staticmethod
     def address(tags):
@@ -141,7 +158,8 @@ def main():
         PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
         CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE places (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
-            detail TEXT, category TEXT, lat REAL NOT NULL, lon REAL NOT NULL, rank INTEGER NOT NULL);
+            detail TEXT, category TEXT, lat REAL NOT NULL, lon REAL NOT NULL, rank INTEGER NOT NULL,
+            extra TEXT);
         CREATE VIRTUAL TABLE places_fts USING fts4(text, tokenize=unicode61);
     """)
     c = Collector(db)
@@ -170,7 +188,7 @@ def main():
     db.executemany("INSERT INTO places_fts(docid, text) VALUES (?,?)",
                    ((i, normalize(t)) for i, t in rows))
     db.execute("CREATE INDEX places_kind ON places(kind, rank)")
-    db.executemany("INSERT INTO metadata VALUES (?,?)", [("name", a.name), ("schema", "2")])
+    db.executemany("INSERT INTO metadata VALUES (?,?)", [("name", a.name), ("schema", "3")])
     db.commit()
     db.execute("INSERT INTO places_fts(places_fts) VALUES('optimize')")
     db.commit()
