@@ -6,7 +6,8 @@ Ausgabe: SQLite mit
   names(id INTEGER PRIMARY KEY, name TEXT)
   nodes(id INTEGER PRIMARY KEY  -- OSM-Knoten-ID, lat REAL, lon REAL)
   edges(id INTEGER PRIMARY KEY, way INTEGER, a INTEGER, b INTEGER, flags INTEGER,
-        dist REAL  -- Meter, speed INTEGER  -- km/h Auto, cls INTEGER, name INTEGER,
+        dist REAL  -- Meter, speed INTEGER  -- km/h Auto (für Fahrzeit), cls INTEGER, name INTEGER,
+        maxspeed INTEGER  -- erlaubtes Tempo laut OSM (0 = unbekannt/keins, 7 = Schrittgeschw.),
         geom BLOB  -- int32-Paare (lat*1e6, lon*1e6) little-endian, inkl. a und b)
 
 Knoten sind nur Kreuzungen und Wegenden; Zwischenpunkte stecken in geom.
@@ -43,6 +44,24 @@ CAR_CLASSES = {
 OTHER_CLASSES = {"track": 10, "cycleway": 11, "path": 12, "footway": 13, "pedestrian": 13,
                  "steps": 14, "bridleway": 12}
 NO = {"no", "private", "agricultural", "forestry", "delivery", "destination_only_no"}
+
+
+def speed_limit(tags, hw):
+    """Erlaubtes Tempo für die Anzeige (km/h). 0 = nicht bekannt oder unbegrenzt."""
+    v = (tags.get("maxspeed") or "").strip()
+    m = re.match(r"^(\d+)(\s*mph)?$", v)
+    if m:
+        n = int(m.group(1))
+        return round(n * 1.609) if m.group(2) else n
+    if v in ("DE:urban", "AT:urban", "CH:urban", "urban"):
+        return 50
+    if v in ("DE:rural", "AT:rural", "rural"):
+        return 100
+    if v in ("walk", "DE:walk", "DE:living_street") or (not v and hw == "living_street"):
+        return 7
+    if v in ("DE:zone30", "DE:zone:30"):
+        return 30
+    return 0
 
 
 def classify(tags):
@@ -113,13 +132,13 @@ def classify(tags):
         speed = max(5, min(speed, 130))
     else:
         speed = 0
-    return flags, speed, cls
+    return flags, speed, cls, speed_limit(tags, hw) if flags & (CAR_FWD | CAR_BWD) else 0
 
 
 class Ways(osmium.SimpleHandler):
     def __init__(self):
         super().__init__()
-        self.ways = []          # (way_id, flags, speed, cls, name, refs, lats, lons)
+        self.ways = []          # (way_id, flags, speed, cls, maxspeed, name, refs, lats, lons)
         self.use = Counter()
 
     def way(self, w):
@@ -137,7 +156,7 @@ class Ways(osmium.SimpleHandler):
         if len(refs) < 2:
             return
         name = tags.get("name") or tags.get("ref") or ""
-        if tags.get("ref") and tags.get("name") and c[2] <= 3:
+        if tags.get("ref") and tags.get("name") and c[2] <= 3:  # c[2] = Klasse
             name = f"{tags['ref']} {tags['name']}"
         self.ways.append((w.id, *c, name, refs, lats, lons))
         for r in refs:
@@ -173,12 +192,12 @@ def main():
         CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL);
         CREATE TABLE edges (id INTEGER PRIMARY KEY, way INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL,
             flags INTEGER NOT NULL, dist REAL NOT NULL, speed INTEGER NOT NULL, cls INTEGER NOT NULL,
-            name INTEGER NOT NULL, geom BLOB NOT NULL);
+            name INTEGER NOT NULL, maxspeed INTEGER NOT NULL DEFAULT 0, geom BLOB NOT NULL);
     """)
     names = {"": 0}
     nodes = {}
     edge_rows = []
-    for way_id, flags, speed, cls, name, refs, lats, lons in h.ways:
+    for way_id, flags, speed, cls, maxspeed, name, refs, lats, lons in h.ways:
         if name not in names:
             names[name] = len(names)
         nid = names[name]
@@ -196,18 +215,18 @@ def main():
                         dist += haversine(lats[j - 1] / 1e6, lons[j - 1] / 1e6, lats[j] / 1e6, lons[j] / 1e6)
                 for j in (start, i):
                     nodes[refs[j]] = (lats[j] / 1e6, lons[j] / 1e6)
-                edge_rows.append((way_id, refs[start], refs[i], flags, round(dist, 1), speed, cls, nid,
+                edge_rows.append((way_id, refs[start], refs[i], flags, round(dist, 1), speed, cls, nid, maxspeed,
                                   struct.pack(f"<{len(pts)}i", *pts)))
                 start = i
         if len(edge_rows) > 50000:
-            db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,geom) VALUES (?,?,?,?,?,?,?,?,?)", edge_rows)
+            db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,geom) VALUES (?,?,?,?,?,?,?,?,?,?)", edge_rows)
             edge_rows.clear()
-    db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,geom) VALUES (?,?,?,?,?,?,?,?,?)", edge_rows)
+    db.executemany("INSERT INTO edges(way,a,b,flags,dist,speed,cls,name,maxspeed,geom) VALUES (?,?,?,?,?,?,?,?,?,?)", edge_rows)
     db.executemany("INSERT INTO nodes VALUES (?,?,?)", ((k, v[0], v[1]) for k, v in nodes.items()))
     db.executemany("INSERT INTO names VALUES (?,?)", ((v, k) for k, v in names.items()))
     n_edges = db.execute("SELECT count(*) FROM edges").fetchone()[0]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
-        ("name", a.name), ("schema", "1"), ("nodes", str(len(nodes))), ("edges", str(n_edges))])
+        ("name", a.name), ("schema", "2"), ("nodes", str(len(nodes))), ("edges", str(n_edges))])
     db.commit()
     db.execute("VACUUM")
     db.close()
