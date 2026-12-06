@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Baut aus einem Landes-Extrakt (.osm.pbf) eine Offline-Suchdatenbank:
+   places(id, kind, name, detail, category, lat, lon, rank)
+   places_fts(text)  – FTS4-Index, docid = places.id
+kind: place | street | poi | address"""
+import argparse
+import re
+import sqlite3
+import unicodedata
+from pathlib import Path
+
+import osmium
+
+PLACE_RANK = {"city": 1, "town": 2, "suburb": 3, "village": 3, "quarter": 4,
+              "hamlet": 5, "neighbourhood": 5, "locality": 6, "isolated_dwelling": 7}
+POI_KEYS = ("amenity", "shop", "tourism", "leisure", "historic", "office", "craft", "healthcare")
+POI_EXTRA = {("railway", "station"), ("railway", "halt"), ("public_transport", "station"),
+             ("highway", "bus_stop"), ("aeroway", "aerodrome"), ("natural", "peak")}
+STREET_TYPES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
+                "residential", "living_street", "pedestrian", "service", "track",
+                "footway", "cycleway", "path", "road"}
+
+
+def normalize(text: str) -> str:
+    """Für die Suche: klein, ß->ss, Akzente/Umlaute weg (ü->u), 'str.'->'strasse'.
+    Die App normalisiert Suchbegriffe genauso (SearchRepository.normalize)."""
+    t = text.lower().replace("ß", "ss")
+    t = "".join(ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn")
+    t = re.sub(r"str\.", "strasse ", t)
+    t = re.sub(r"\bstr\b", "strasse", t)
+    return t
+
+
+class Collector(osmium.SimpleHandler):
+    def __init__(self, db):
+        super().__init__()
+        self.db = db
+        self.rows = []
+        self.streets = {}  # (name, gerundete Position) -> (lat, lon, city)
+        self.n = 0
+
+    def flush(self, force=False):
+        if len(self.rows) >= 20000 or (force and self.rows):
+            self.db.executemany(
+                "INSERT INTO places(kind,name,detail,category,lat,lon,rank) VALUES (?,?,?,?,?,?,?)",
+                self.rows)
+            self.n += len(self.rows)
+            self.rows.clear()
+
+    def handle(self, tags, lat, lon):
+        name = tags.get("name")
+        place = tags.get("place")
+        if name and place in PLACE_RANK:
+            detail = tags.get("is_in:city") or tags.get("addr:city") or ""
+            self.rows.append(("place", name, detail, place, lat, lon, PLACE_RANK[place]))
+        elif name and (any(k in tags for k in POI_KEYS) or
+                       any(tags.get(k) == v for k, v in POI_EXTRA)):
+            cat = next((f"{k}={tags[k]}" for k in POI_KEYS if k in tags), None) or \
+                next(f"{k}={v}" for k, v in POI_EXTRA if tags.get(k) == v)
+            self.rows.append(("poi", name, self.address(tags), cat, lat, lon, 20))
+        if "addr:housenumber" in tags and ("addr:street" in tags or "addr:place" in tags):
+            street = tags.get("addr:street") or tags.get("addr:place")
+            self.rows.append(("address", f"{street} {tags['addr:housenumber']}",
+                              " ".join(filter(None, (tags.get("addr:postcode"), tags.get("addr:city")))),
+                              None, lat, lon, 30))
+        self.flush()
+
+    @staticmethod
+    def address(tags):
+        street = tags.get("addr:street")
+        hn = tags.get("addr:housenumber")
+        city = tags.get("addr:city")
+        parts = [f"{street} {hn}".strip() if street else None, city]
+        return ", ".join(p for p in parts if p)
+
+    def node(self, n):
+        if n.tags:
+            self.handle({t.k: t.v for t in n.tags}, n.location.lat, n.location.lon)
+
+    def way(self, w):
+        if not w.tags:
+            return
+        tags = {t.k: t.v for t in w.tags}
+        pts = [(nd.lat, nd.lon) for nd in w.nodes if nd.location.valid()]
+        if not pts:
+            return
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts = pts[:-1]
+        lat = sum(p[0] for p in pts) / len(pts)
+        lon = sum(p[1] for p in pts) / len(pts)
+        if tags.get("highway") in STREET_TYPES and "name" in tags:
+            mid = pts[len(pts) // 2]
+            # Straßen bestehen aus vielen Abschnitten: pro Name und ~1-km-Raster nur einmal
+            key = (tags["name"], round(mid[0], 2), round(mid[1], 2))
+            if key not in self.streets:
+                self.streets[key] = (mid[0], mid[1])
+            return
+        self.handle(tags, lat, lon)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pbf")
+    ap.add_argument("output")
+    ap.add_argument("--name", default="region")
+    a = ap.parse_args()
+
+    out = Path(a.output)
+    out.unlink(missing_ok=True)
+    db = sqlite3.connect(out)
+    db.executescript("""
+        PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
+        CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE places (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
+            detail TEXT, category TEXT, lat REAL NOT NULL, lon REAL NOT NULL, rank INTEGER NOT NULL);
+        CREATE VIRTUAL TABLE places_fts USING fts4(text, tokenize=unicode61);
+    """)
+    c = Collector(db)
+    c.apply_file(a.pbf, locations=True, idx="flex_mem")
+    c.flush(force=True)
+    db.executemany(
+        "INSERT INTO places(kind,name,detail,category,lat,lon,rank) VALUES ('street',?,'',NULL,?,?,10)",
+        [(k[0], v[0], v[1]) for k, v in c.streets.items()])
+    # FTS4 (statt FTS5), weil die eingebaute SQLite von Android nur FTS3/FTS4 sicher kann
+    rows = db.execute("SELECT id, name || ' ' || coalesce(detail,'') FROM places").fetchall()
+    db.executemany("INSERT INTO places_fts(docid, text) VALUES (?,?)",
+                   ((i, normalize(t)) for i, t in rows))
+    db.execute("CREATE INDEX places_kind ON places(kind, rank)")
+    db.executemany("INSERT INTO metadata VALUES (?,?)", [("name", a.name), ("schema", "1")])
+    db.commit()
+    db.execute("INSERT INTO places_fts(places_fts) VALUES('optimize')")
+    db.commit()
+    db.execute("VACUUM")
+    total = db.execute("SELECT count(*) FROM places").fetchone()[0]
+    db.close()
+    print(f"    {total} Einträge -> {out}")
+
+
+if __name__ == "__main__":
+    main()

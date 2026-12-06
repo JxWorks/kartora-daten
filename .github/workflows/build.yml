@@ -1,0 +1,94 @@
+name: Kartendaten bauen
+
+# Baut aus OpenStreetMap die Offline-Pakete aller Bundesländer und
+# veröffentlicht sie als Release. Die Kartora-App lädt sie von dort.
+on:
+  schedule:
+    - cron: "17 2 3 * *"     # jeden Monat am 3. um 03:17 Uhr (MEZ)
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: "Nur bestimmte Länder (Kürzel, kommagetrennt, z. B. hb). Leer = ganz Deutschland"
+        default: ""
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kartendaten
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Platz schaffen
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Werkzeuge installieren
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q osmium-tool
+          pip install shapely osmium
+
+      - name: Version festlegen
+        id: v
+        run: |
+          v=$(date +%Y-%m-%d)
+          if [ -n "${{ inputs.regions }}" ]; then v="$v-test-$(echo '${{ inputs.regions }}' | tr ',' '-')"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Pipeline ausführen
+        working-directory: pipeline
+        env:
+          REGIONS: ${{ inputs.regions }}
+          VERSION: ${{ steps.v.outputs.version }}
+          FILE_PREFIX: https://github.com/${{ github.repository }}/releases/download/daten-${{ steps.v.outputs.version }}/
+          JAVA_MEM: 10g
+          PARALLEL: 3
+        run: ./scripts/build.sh
+
+      - name: Größen prüfen (GitHub erlaubt max. 2 GB pro Datei)
+        run: |
+          ls -la pipeline/dist
+          big=$(find pipeline/dist -type f -size +2000M)
+          if [ -n "$big" ]; then echo "Zu groß: $big"; exit 1; fi
+
+      - name: Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: daten-${{ steps.v.outputs.version }}
+          name: Kartendaten ${{ steps.v.outputs.version }}
+          # Nur vollständige Läufe werden zur „neuesten“ Version, die die App lädt
+          make_latest: ${{ inputs.regions == '' }}
+          prerelease: ${{ inputs.regions != '' }}
+          body: |
+            Offline-Pakete für Kartora: Karte, Straßennetz und Suche pro Bundesland.
+            Kartendaten © OpenStreetMap-Mitwirkende, Open Database License (ODbL).
+          files: pipeline/dist/*
+
+      - name: Alte Releases aufräumen (die letzten 3 bleiben)
+        if: inputs.regions == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease == false)] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+          while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

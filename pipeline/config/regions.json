@@ -1,0 +1,23 @@
+{
+  "country": "Deutschland",
+  "geofabrik_base": "https://download.geofabrik.de/europe/germany",
+  "country_pbf": "https://download.geofabrik.de/europe/germany-latest.osm.pbf",
+  "regions": [
+    {"id": "bw", "slug": "baden-wuerttemberg",      "name": "Baden-Württemberg"},
+    {"id": "by", "slug": "bayern",                  "name": "Bayern"},
+    {"id": "be", "slug": "berlin",                  "name": "Berlin"},
+    {"id": "bb", "slug": "brandenburg",             "name": "Brandenburg"},
+    {"id": "hb", "slug": "bremen",                  "name": "Bremen"},
+    {"id": "hh", "slug": "hamburg",                 "name": "Hamburg"},
+    {"id": "he", "slug": "hessen",                  "name": "Hessen"},
+    {"id": "mv", "slug": "mecklenburg-vorpommern",  "name": "Mecklenburg-Vorpommern"},
+    {"id": "ni", "slug": "niedersachsen",           "name": "Niedersachsen"},
+    {"id": "nw", "slug": "nordrhein-westfalen",     "name": "Nordrhein-Westfalen"},
+    {"id": "rp", "slug": "rheinland-pfalz",         "name": "Rheinland-Pfalz"},
+    {"id": "sl", "slug": "saarland",                "name": "Saarland"},
+    {"id": "sn", "slug": "sachsen",                 "name": "Sachsen"},
+    {"id": "st", "slug": "sachsen-anhalt",          "name": "Sachsen-Anhalt"},
+    {"id": "sh", "slug": "schleswig-holstein",      "name": "Schleswig-Holstein"},
+    {"id": "th", "slug": "thueringen",              "name": "Thüringen"}
+  ]
+}
