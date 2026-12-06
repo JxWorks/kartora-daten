@@ -22,17 +22,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from geo_common import load_geojson_geom, sha256_file  # noqa: E402
 
 KINDS = (("map", "map.mbtiles"), ("graph", "graph.sqlite"), ("search", "search.sqlite"))
 
 
 def file_entry(dist: Path, name: str, kind: str, prefix: str):
+    from geo_common import sha256_file
     p = dist / name
     return {"kind": kind, "path": prefix + name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
 
 
 def part(a):
+    from geo_common import load_geojson_geom  # braucht shapely – nur hier nötig, nicht beim Zusammenführen
     country = json.loads(Path(a.country).read_text())
     dist = Path(a.dist)
     regions = []
