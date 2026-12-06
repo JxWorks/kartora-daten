@@ -125,7 +125,10 @@ if want graph; then
   extract_batched "$WORK/regions/osmium-extract-buffer.json"
   step "Straßennetze (${PARALLEL} parallel)"
   printf '%s\n' $IDS | xargs -P "$PARALLEL" -I{} sh -c \
-    "$PY '$S/build_graph.py' '$WORK/pbf/{}.buffer.osm.pbf' '$DIST/{}.graph.sqlite' --name {} && rm -f '$WORK/pbf/{}.buffer.osm.pbf'"
+    "$PY '$S/build_graph.py' '$WORK/pbf/{}.buffer.osm.pbf' '$DIST/{}.graph.sqlite' --name {} \
+     && osmium tags-filter -O -o '$WORK/pbf/{}.cams.osm.pbf' '$WORK/pbf/{}.buffer.osm.pbf' n/highway=speed_camera \
+     && $PY '$S/add_cameras.py' '$WORK/pbf/{}.cams.osm.pbf' '$DIST/{}.graph.sqlite' \
+     && rm -f '$WORK/pbf/{}.buffer.osm.pbf' '$WORK/pbf/{}.cams.osm.pbf'"
 fi
 
 # ------------------------------------------------------------- 5. Suche

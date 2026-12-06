@@ -4,6 +4,7 @@
    places_fts(text)  – FTS4-Index, docid = places.id
 kind: place | street | poi | address"""
 import argparse
+import math
 import re
 import sqlite3
 import unicodedata
@@ -16,6 +17,8 @@ PLACE_RANK = {"city": 1, "town": 2, "suburb": 3, "village": 3, "quarter": 4,
 POI_KEYS = ("amenity", "shop", "tourism", "leisure", "historic", "office", "craft", "healthcare")
 POI_EXTRA = {("railway", "station"), ("railway", "halt"), ("public_transport", "station"),
              ("highway", "bus_stop"), ("aeroway", "aerodrome"), ("natural", "peak")}
+# Gewicht für die Zuordnung „nächster Ort“: Städte ziehen weiter als Dörfer
+TOWN_WEIGHT = {"city": 4.0, "town": 2.0, "village": 1.0}
 STREET_TYPES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
                 "residential", "living_street", "pedestrian", "service", "track",
                 "footway", "cycleway", "path", "road"}
@@ -36,7 +39,8 @@ class Collector(osmium.SimpleHandler):
         super().__init__()
         self.db = db
         self.rows = []
-        self.streets = {}  # (name, gerundete Position) -> (lat, lon, city)
+        self.streets = {}  # (name, gerundete Position) -> (lat, lon)
+        self.towns = []    # (lat, lon, name, gewicht) – für „Straße, Ort“
         self.n = 0
 
     def flush(self, force=False):
@@ -50,6 +54,8 @@ class Collector(osmium.SimpleHandler):
     def handle(self, tags, lat, lon):
         name = tags.get("name")
         place = tags.get("place")
+        if name and place in TOWN_WEIGHT:
+            self.towns.append((lat, lon, name, TOWN_WEIGHT[place]))
         if name and place in PLACE_RANK:
             detail = tags.get("is_in:city") or tags.get("addr:city") or ""
             self.rows.append(("place", name, detail, place, lat, lon, PLACE_RANK[place]))
@@ -98,6 +104,29 @@ class Collector(osmium.SimpleHandler):
         self.handle(tags, lat, lon)
 
 
+class TownIndex:
+    """Findet zu einer Position den passenden Ort (Stadt/Gemeinde/Dorf) – gewichtete Nähe."""
+    CELL = 0.1
+
+    def __init__(self, towns):
+        self.grid = {}
+        for t in towns:
+            self.grid.setdefault((int(t[0] // self.CELL), int(t[1] // self.CELL)), []).append(t)
+
+    def find(self, lat, lon):
+        cx, cy = int(lat // self.CELL), int(lon // self.CELL)
+        best, best_score = None, 1e9
+        k = math.cos(math.radians(lat))
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                for t in self.grid.get((cx + dx, cy + dy), ()):
+                    d = math.hypot(t[0] - lat, (t[1] - lon) * k) * 111.0  # km
+                    score = d / t[3]
+                    if d < 25 and score < best_score:
+                        best, best_score = t[2], score
+        return best or ""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("pbf")
@@ -118,15 +147,30 @@ def main():
     c = Collector(db)
     c.apply_file(a.pbf, locations=True, idx="flex_mem")
     c.flush(force=True)
+    towns = TownIndex(c.towns)
     db.executemany(
-        "INSERT INTO places(kind,name,detail,category,lat,lon,rank) VALUES ('street',?,'',NULL,?,?,10)",
-        [(k[0], v[0], v[1]) for k, v in c.streets.items()])
+        "INSERT INTO places(kind,name,detail,category,lat,lon,rank) VALUES ('street',?,?,NULL,?,?,10)",
+        [(k[0], towns.find(v[0], v[1]), v[0], v[1]) for k, v in c.streets.items()])
+    # Orte ohne Stadt in der Adresse ergänzen (POIs, Adressen, Ortsteile)
+    fix = []
+    for i, kind, name, detail, lat, lon in db.execute(
+            "SELECT id, kind, name, coalesce(detail,''), lat, lon FROM places WHERE kind IN ('poi','address','place')"):
+        if kind == "place" and detail:
+            continue
+        town = towns.find(lat, lon)
+        if not town or town == name or town in detail:
+            continue
+        fix.append((f"{detail}, {town}" if detail else town, i))
+        if len(fix) >= 50000:
+            db.executemany("UPDATE places SET detail=? WHERE id=?", fix)
+            fix.clear()
+    db.executemany("UPDATE places SET detail=? WHERE id=?", fix)
     # FTS4 (statt FTS5), weil die eingebaute SQLite von Android nur FTS3/FTS4 sicher kann
     rows = db.execute("SELECT id, name || ' ' || coalesce(detail,'') FROM places").fetchall()
     db.executemany("INSERT INTO places_fts(docid, text) VALUES (?,?)",
                    ((i, normalize(t)) for i, t in rows))
     db.execute("CREATE INDEX places_kind ON places(kind, rank)")
-    db.executemany("INSERT INTO metadata VALUES (?,?)", [("name", a.name), ("schema", "1")])
+    db.executemany("INSERT INTO metadata VALUES (?,?)", [("name", a.name), ("schema", "2")])
     db.commit()
     db.execute("INSERT INTO places_fts(places_fts) VALUES('optimize')")
     db.commit()

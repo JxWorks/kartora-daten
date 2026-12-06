@@ -4,57 +4,196 @@
   "mirror_polygons": "https://download.openstreetmap.fr/polygons",
   "countries": [
     {
-      "id": "de", "name": "Deutschland", "path": "europe/germany", "enabled": true,
+      "id": "de",
+      "name": "Deutschland",
+      "path": "europe/germany",
+      "enabled": true,
       "regions": [
-        {"id": "bw", "path": "europe/germany/baden-wuerttemberg",     "name": "Baden-Württemberg"},
-        {"id": "by", "path": "europe/germany/bayern",                 "name": "Bayern"},
-        {"id": "be", "path": "europe/germany/berlin",                 "name": "Berlin"},
-        {"id": "bb", "path": "europe/germany/brandenburg",            "name": "Brandenburg"},
-        {"id": "hb", "path": "europe/germany/bremen",                 "name": "Bremen"},
-        {"id": "hh", "path": "europe/germany/hamburg",                "name": "Hamburg"},
-        {"id": "he", "path": "europe/germany/hessen",                 "name": "Hessen"},
-        {"id": "mv", "path": "europe/germany/mecklenburg-vorpommern", "name": "Mecklenburg-Vorpommern"},
-        {"id": "ni", "path": "europe/germany/niedersachsen",          "name": "Niedersachsen"},
-        {"id": "nw", "path": "europe/germany/nordrhein-westfalen",    "name": "Nordrhein-Westfalen"},
-        {"id": "rp", "path": "europe/germany/rheinland-pfalz",        "name": "Rheinland-Pfalz"},
-        {"id": "sl", "path": "europe/germany/saarland",               "name": "Saarland"},
-        {"id": "sn", "path": "europe/germany/sachsen",                "name": "Sachsen"},
-        {"id": "st", "path": "europe/germany/sachsen-anhalt",         "name": "Sachsen-Anhalt"},
-        {"id": "sh", "path": "europe/germany/schleswig-holstein",     "name": "Schleswig-Holstein"},
-        {"id": "th", "path": "europe/germany/thueringen",             "name": "Thüringen"}
+        {
+          "id": "bw",
+          "path": "europe/germany/baden-wuerttemberg",
+          "name": "Baden-Württemberg"
+        },
+        {
+          "id": "by",
+          "path": "europe/germany/bayern",
+          "name": "Bayern"
+        },
+        {
+          "id": "be",
+          "path": "europe/germany/berlin",
+          "name": "Berlin"
+        },
+        {
+          "id": "bb",
+          "path": "europe/germany/brandenburg",
+          "name": "Brandenburg"
+        },
+        {
+          "id": "hb",
+          "path": "europe/germany/bremen",
+          "name": "Bremen"
+        },
+        {
+          "id": "hh",
+          "path": "europe/germany/hamburg",
+          "name": "Hamburg"
+        },
+        {
+          "id": "he",
+          "path": "europe/germany/hessen",
+          "name": "Hessen"
+        },
+        {
+          "id": "mv",
+          "path": "europe/germany/mecklenburg-vorpommern",
+          "name": "Mecklenburg-Vorpommern"
+        },
+        {
+          "id": "ni",
+          "path": "europe/germany/niedersachsen",
+          "name": "Niedersachsen"
+        },
+        {
+          "id": "nw",
+          "path": "europe/germany/nordrhein-westfalen",
+          "name": "Nordrhein-Westfalen"
+        },
+        {
+          "id": "rp",
+          "path": "europe/germany/rheinland-pfalz",
+          "name": "Rheinland-Pfalz"
+        },
+        {
+          "id": "sl",
+          "path": "europe/germany/saarland",
+          "name": "Saarland"
+        },
+        {
+          "id": "sn",
+          "path": "europe/germany/sachsen",
+          "name": "Sachsen"
+        },
+        {
+          "id": "st",
+          "path": "europe/germany/sachsen-anhalt",
+          "name": "Sachsen-Anhalt"
+        },
+        {
+          "id": "sh",
+          "path": "europe/germany/schleswig-holstein",
+          "name": "Schleswig-Holstein"
+        },
+        {
+          "id": "th",
+          "path": "europe/germany/thueringen",
+          "name": "Thüringen"
+        }
       ]
     },
     {
-      "id": "at", "name": "Österreich", "path": "europe/austria", "enabled": false,
-      "regions": [{"id": "at", "path": "europe/austria", "name": "Österreich"}]
+      "id": "at",
+      "name": "Österreich",
+      "path": "europe/austria",
+      "enabled": true,
+      "regions": [
+        {
+          "id": "at",
+          "path": "europe/austria",
+          "name": "Österreich"
+        }
+      ]
     },
     {
-      "id": "ch", "name": "Schweiz", "path": "europe/switzerland", "enabled": false,
-      "regions": [{"id": "ch", "path": "europe/switzerland", "name": "Schweiz"}]
+      "id": "ch",
+      "name": "Schweiz",
+      "path": "europe/switzerland",
+      "enabled": true,
+      "regions": [
+        {
+          "id": "ch",
+          "path": "europe/switzerland",
+          "name": "Schweiz"
+        }
+      ]
     },
     {
-      "id": "nl", "name": "Niederlande", "path": "europe/netherlands", "enabled": false,
-      "regions": [{"id": "nl", "path": "europe/netherlands", "name": "Niederlande"}]
+      "id": "nl",
+      "name": "Niederlande",
+      "path": "europe/netherlands",
+      "enabled": true,
+      "regions": [
+        {
+          "id": "nl",
+          "path": "europe/netherlands",
+          "name": "Niederlande"
+        }
+      ]
     },
     {
-      "id": "bel", "name": "Belgien", "path": "europe/belgium", "enabled": false,
-      "regions": [{"id": "bel", "path": "europe/belgium", "name": "Belgien"}]
+      "id": "bel",
+      "name": "Belgien",
+      "path": "europe/belgium",
+      "enabled": false,
+      "regions": [
+        {
+          "id": "bel",
+          "path": "europe/belgium",
+          "name": "Belgien"
+        }
+      ]
     },
     {
-      "id": "lu", "name": "Luxemburg", "path": "europe/luxembourg", "enabled": false,
-      "regions": [{"id": "lu", "path": "europe/luxembourg", "name": "Luxemburg"}]
+      "id": "lu",
+      "name": "Luxemburg",
+      "path": "europe/luxembourg",
+      "enabled": false,
+      "regions": [
+        {
+          "id": "lu",
+          "path": "europe/luxembourg",
+          "name": "Luxemburg"
+        }
+      ]
     },
     {
-      "id": "dk", "name": "Dänemark", "path": "europe/denmark", "enabled": false,
-      "regions": [{"id": "dk", "path": "europe/denmark", "name": "Dänemark"}]
+      "id": "dk",
+      "name": "Dänemark",
+      "path": "europe/denmark",
+      "enabled": false,
+      "regions": [
+        {
+          "id": "dk",
+          "path": "europe/denmark",
+          "name": "Dänemark"
+        }
+      ]
     },
     {
-      "id": "cz", "name": "Tschechien", "path": "europe/czech-republic", "enabled": false,
-      "regions": [{"id": "cz", "path": "europe/czech-republic", "name": "Tschechien"}]
+      "id": "cz",
+      "name": "Tschechien",
+      "path": "europe/czech-republic",
+      "enabled": false,
+      "regions": [
+        {
+          "id": "cz",
+          "path": "europe/czech-republic",
+          "name": "Tschechien"
+        }
+      ]
     },
     {
-      "id": "pl", "name": "Polen", "path": "europe/poland", "enabled": false,
-      "regions": [{"id": "pl", "path": "europe/poland", "name": "Polen"}]
+      "id": "pl",
+      "name": "Polen",
+      "path": "europe/poland",
+      "enabled": false,
+      "regions": [
+        {
+          "id": "pl",
+          "path": "europe/poland",
+          "name": "Polen"
+        }
+      ]
     }
   ]
 }
