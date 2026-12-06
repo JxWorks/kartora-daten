@@ -24,6 +24,7 @@ class Boundaries(osmium.SimpleHandler):
         super().__init__()
         self.wanted = wanted          # {(admin_level, name): region_id}
         self.found = {}               # region_id -> [Geometrien]
+        self.level4 = []              # Rückfall für ganze Länder: alle Provinzen/Länder vereinigen
         self.factory = osmium.geom.WKBFactory()
 
     def area(self, a):
@@ -33,6 +34,11 @@ class Boundaries(osmium.SimpleHandler):
         if tags.get("boundary") != "administrative":
             return
         level = tags.get("admin_level")
+        if level == "4":
+            try:
+                self.level4.append(wkb.loads(self.factory.create_multipolygon(a), hex=True))
+            except Exception:
+                pass
         for name in (tags.get("name:de"), tags.get("name")):
             rid = self.wanted.get((level, name)) if name else None
             if rid:
@@ -61,6 +67,10 @@ def main():
     missing = []
     for r in country["regions"]:
         geoms = h.found.get(r["id"])
+        if not geoms and r["path"] == country["path"] and h.level4:
+            # Landesgrenze nicht gefunden (z. B. NL: Königreich vs. europäischer Teil): Provinzen vereinigen
+            print(f"    {r['name']}: Landesgrenze fehlt, nehme Vereinigung von {len(h.level4)} Provinzen")
+            geoms = [unary_union([g.buffer(0) for g in h.level4]).buffer(0.001)]
         if not geoms:
             missing.append(r["name"])
             continue
