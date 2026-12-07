@@ -19,7 +19,9 @@ Bundesländer einfach zusammenführen: Am Rand überlappen sie (Puffer) und
 teilen sich dieselben Knoten.
 
 flags: 1 Auto vorwärts, 2 Auto rückwärts, 4 Rad vorwärts, 8 Rad rückwärts,
-       16 zu Fuß, 32 Kreisverkehr, 64 Autobahn/Kraftfahrstraße
+       16 zu Fuß, 32 Kreisverkehr, 64 Autobahn/Kraftfahrstraße,
+       128 Asphalt, 256 anderer befestigter Belag, 512 Schotter/Kies,
+       1024 sonst unbefestigt, 2048 baulich getrennter Radweg an der Straße
 """
 import argparse
 import math
@@ -33,6 +35,16 @@ from pathlib import Path
 import osmium
 
 CAR_FWD, CAR_BWD, BIKE_FWD, BIKE_BWD, FOOT, ROUNDABOUT, MOTORWAY = 1, 2, 4, 8, 16, 32, 64
+ASPHALT, PAVED, GRAVEL, UNPAVED, SEPARATED_BIKE_LANE = 128, 256, 512, 1024, 2048
+SURFACES = {
+    ASPHALT: {"asphalt"},
+    PAVED: {"paved", "concrete", "concrete:lanes", "concrete:plates", "paving_stones",
+            "sett", "cobblestone", "unhewn_cobblestone", "metal", "wood", "rubber"},
+    GRAVEL: {"gravel", "fine_gravel", "pebblestone"},
+    UNPAVED: {"unpaved", "compacted", "ground", "earth", "dirt", "grass", "grass_paver",
+              "sand", "mud", "rock", "shells", "woodchips", "clay"},
+}
+SURFACE_BITS = {surface: bit for bit, values in SURFACES.items() for surface in values}
 
 # Straßenklasse -> (Klassen-Nr., Standardtempo Auto km/h)
 CAR_CLASSES = {
@@ -115,6 +127,11 @@ def classify(tags):
 
     if flags == 0:
         return None
+    if flags & (BIKE_FWD | BIKE_BWD):
+        flags |= SURFACE_BITS.get((tags.get("surface") or "").strip().lower(), 0)
+        if any(tags.get(key) in ("track", "opposite_track")
+               for key in ("cycleway", "cycleway:both", "cycleway:left", "cycleway:right")):
+            flags |= SEPARATED_BIKE_LANE
     if roundabout:
         flags |= ROUNDABOUT
     if hw in ("motorway", "motorway_link") or tags.get("motorroad") == "yes":
@@ -262,7 +279,7 @@ def main():
                    (r for r in h.restrictions if r[1] in nodes))
     n_edges = db.execute("SELECT count(*) FROM edges").fetchone()[0]
     db.executemany("INSERT INTO meta VALUES (?,?)", [
-        ("name", a.name), ("schema", "3"), ("nodes", str(len(nodes))), ("edges", str(n_edges))])
+        ("name", a.name), ("schema", "4"), ("nodes", str(len(nodes))), ("edges", str(n_edges))])
     n_restr = db.execute("SELECT count(*) FROM restrictions").fetchone()[0]
     db.commit()
     db.execute("VACUUM")
