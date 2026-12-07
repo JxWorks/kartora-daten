@@ -18,6 +18,7 @@ PLACE_RANK = {"city": 1, "town": 2, "borough": 3, "suburb": 3, "village": 3, "qu
 POI_KEYS = ("amenity", "shop", "tourism", "leisure", "historic", "office", "craft", "healthcare")
 POI_EXTRA = {("railway", "station"), ("railway", "halt"), ("public_transport", "station"),
              ("highway", "bus_stop"), ("aeroway", "aerodrome"), ("natural", "peak")}
+ROAD_STOPS = {"rest_area": "Rastplatz", "services": "Raststätte"}
 EXTRA_KEYS = {
     "hours": ("opening_hours",), "phone": ("phone", "contact:phone"),
     "web": ("website", "contact:website", "url"), "wheelchair": ("wheelchair",),
@@ -64,7 +65,16 @@ class Collector(osmium.SimpleHandler):
             self.rows.clear()
 
     def handle(self, tags, lat, lon):
+        road_stop = tags.get("highway")
+        if road_stop in ROAD_STOPS:
+            name = tags.get("name") or tags.get("ref") or ROAD_STOPS[road_stop]
+            self.rows.append(("poi", name, self.address(tags), f"highway={road_stop}",
+                              lat, lon, 20, self.extra(tags)))
+            self.flush()
+            return
         name = tags.get("name")
+        if not name and tags.get("shop") == "bakery":
+            name = tags.get("brand") or tags.get("operator") or "Bäckerei"
         if not name and tags.get("amenity") in UNNAMED:
             name = tags.get("brand") or tags.get("operator") or UNNAMED[tags["amenity"]]
         place = tags.get("place")
