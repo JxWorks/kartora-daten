@@ -22,8 +22,13 @@ EXTRA_KEYS = {
     "hours": ("opening_hours",), "phone": ("phone", "contact:phone"),
     "web": ("website", "contact:website", "url"), "wheelchair": ("wheelchair",),
     "cuisine": ("cuisine",), "outdoor": ("outdoor_seating",), "veg": ("diet:vegetarian",),
-    "brand": ("brand",),
+    "brand": ("brand",), "operator": ("operator",), "capacity": ("capacity",), "fee": ("fee",),
 }
+# Steckertypen an Ladesäulen (socket:<typ>=Anzahl) -> Anzeige in der App
+SOCKETS = {"type2": "Typ 2", "type2_combo": "CCS", "chademo": "CHAdeMO", "tesla_supercharger": "Tesla",
+           "schuko": "Schuko", "type1_combo": "CCS1", "type2_cable": "Typ 2 (Kabel)"}
+# Ladesäulen und Tankstellen haben oft keinen Namen -> Marke/Betreiber oder Gattung nehmen
+UNNAMED = {"charging_station": "Ladesäule", "fuel": "Tankstelle"}
 # Gewicht für die Zuordnung „nächster Ort“: Städte ziehen weiter als Dörfer
 TOWN_WEIGHT = {"city": 4.0, "town": 2.0, "village": 1.0}
 STREET_TYPES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
@@ -60,6 +65,8 @@ class Collector(osmium.SimpleHandler):
 
     def handle(self, tags, lat, lon):
         name = tags.get("name")
+        if not name and tags.get("amenity") in UNNAMED:
+            name = tags.get("brand") or tags.get("operator") or UNNAMED[tags["amenity"]]
         place = tags.get("place")
         if name and place in TOWN_WEIGHT:
             self.towns.append((lat, lon, name, TOWN_WEIGHT[place]))
@@ -86,6 +93,15 @@ class Collector(osmium.SimpleHandler):
             v = next((tags[n] for n in names if n in tags), None)
             if v:
                 e[key] = v[:300]
+        sockets = []
+        for key, title in SOCKETS.items():
+            count = tags.get(f"socket:{key}")
+            if count and count != "no":
+                power = tags.get(f"socket:{key}:output", "")
+                label = f"{count}× {title}" if count.isdigit() else title
+                sockets.append(f"{label} {power}".strip())
+        if sockets:
+            e["sockets"] = ", ".join(sockets)[:300]
         return json.dumps(e, ensure_ascii=False, separators=(",", ":")) if e else None
 
     @staticmethod
