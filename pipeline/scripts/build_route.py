@@ -18,6 +18,8 @@ Aufbau (little-endian), Kopf 80 Byte:
   u64 Geometrie-Offset, u64 Geometrie-Länge, u32 Flags (1 = Fernnetz), u32 Zellen z, 4 Byte frei
 Dann:
   i32 lat[n], i32 lon[n]                         (·1e6, räumlich sortiert)
+  u8 nodeFlags[n]  (ab Version 2: 1 Auto, 2 Rad, 4 Fuß = Knoten hängt am großen Netz; kleine
+                    abgeschlossene Inseln wie Fußgängerzonen-Zufahrten eignen sich nicht als Start/Ziel)
   u32 idNode[k] (aufsteigend), i64 idOsm[k]
   u32 a[m], u32 b[m], u8 flags[m], u8 speed[m], u8 cls[m], u8 maxspeed[m], f32 dist[m], u32 name[m],
   u32 geomOff[m+1]                               (relativ zum Geometrie-Abschnitt)
@@ -44,6 +46,7 @@ FERN_MAX_CLS = 3
 CELL_DEG = 0.05   # Raster der Abdeckung, muss zur App passen (RouteFile.CellDeg)
 EPS_DEG = 0.003   # ~300 m: Toleranz an der Landesgrenze (Grenzen benachbarter Regionen sind nie ganz deckungsgleich)
 CHUNK = 500_000
+MAIN_COMPONENT = 500   # Knoten: kleinere, abgeschlossene Teilnetze taugen nicht als Start/Ziel
 
 
 # ------------------------------------------------------------------ Lesen
@@ -153,6 +156,35 @@ def spatial_order(lat, lon):
     return np.argsort(spread(y) | (spread(x) << np.uint64(1)), kind="stable")
 
 
+def reach_flags(n, na, nb, flags, idmask_nodes):
+    """Je Verkehrsmittel: liegt der Knoten in einem großen (stark zusammenhängenden) Teilnetz?"""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    out = np.zeros(n, np.uint8)
+    for bit, fwd, bwd in ((1, 1, 2), (2, 4, 8), (4, 16, 16)):
+        f = (flags & fwd) != 0
+        b = (flags & bwd) != 0
+        rows = np.concatenate([na[f], nb[b]])
+        cols = np.concatenate([nb[f], na[b]])
+        g = coo_matrix((np.ones(len(rows), np.int8), (rows, cols)), shape=(n, n)).tocsr()
+        _, lab = connected_components(g, directed=True, connection="strong")
+        size = np.bincount(lab)
+        # Teilnetz mit Grenz-/Fernknoten kann über die Nachbarregion angebunden sein
+        open_comp = np.zeros(len(size), bool)
+        open_comp[lab[idmask_nodes]] = True
+        # größtes Teilnetz zählt immer (kleine Testnetze, Inseln)
+        biggest = np.zeros(len(size), bool)
+        used_lab = lab[np.unique(np.concatenate([na[f | b], nb[f | b]]))] if (f | b).any() else np.zeros(0, np.int64)
+        if len(used_lab):
+            biggest[np.bincount(used_lab, minlength=len(size)).argmax()] = True
+        ok = (size[lab] >= MAIN_COMPONENT) | open_comp[lab] | biggest[lab]
+        used = np.zeros(n, bool)
+        used[na[f | b]] = True
+        used[nb[f | b]] = True
+        out[ok & used] |= bit
+    return out
+
+
 def s16(text):
     b = text.encode("utf-8")[:65535]
     return struct.pack("<H", len(b)) + b
@@ -244,6 +276,7 @@ def build(node_id, node_lat, node_lon, e, names, extras, restr, cams, id_edge_ma
         cbuf += struct.pack("<iiB", round(clat * 1e6), round(clon * 1e6), max(0, min(255, int(sp or 0))))
 
     geom, goff = encode_geometry(e["gpts"], e["gcount"])
+    nflags = reach_flags(len(used), na, nb_, e["flags"].astype(np.int64), idn)
 
     # Abdeckung: ~5-km-Zellen mit Knoten (damit die App ohne Laden weiß, ob eine Position in der Region liegt)
     cells = np.unique(np.stack([np.floor(lat / 1e6 / CELL_DEG), np.floor(lon / 1e6 / CELL_DEG)], axis=1).astype(np.int32), axis=0) \
@@ -253,6 +286,7 @@ def build(node_id, node_lat, node_lon, e, names, extras, restr, cams, id_edge_ma
     bbox = (int(lat.min()), int(lon.min()), int(lat.max()), int(lon.max())) if n else (0, 0, 0, 0)
     body = bytearray()
     body += lat.astype("<i4").tobytes() + lon.astype("<i4").tobytes()
+    body += nflags.tobytes()
     body += idn.astype("<u4").tobytes() + ido.astype("<i8").tobytes()
     body += na.astype("<u4").tobytes() + nb_.astype("<u4").tobytes()
     body += e["flags"].astype(np.uint8).tobytes() + np.clip(e["speed"], 0, 255).astype(np.uint8).tobytes()
@@ -265,7 +299,7 @@ def build(node_id, node_lat, node_lon, e, names, extras, restr, cams, id_edge_ma
     body += cells.astype("<i4").tobytes()
     header_len = 80
     geom_off = header_len + len(body)
-    header = struct.pack("<4sIIIIIIII4iQQII4x", b"KRT2", 1, n, m, len(idn), len(name_list), n_ext, n_restr,
+    header = struct.pack("<4sIIIIIIII4iQQII4x", b"KRT2", 2, n, m, len(idn), len(name_list), n_ext, n_restr,
                          len(cams), *bbox, geom_off, len(geom), 1 if fern else 0, len(cells))
     assert len(header) == header_len
     with open(out_path, "wb") as f:
