@@ -31,6 +31,9 @@ SOCKETS = {"type2": "Typ 2", "type2_combo": "CCS", "chademo": "CHAdeMO", "tesla_
 UNNAMED = {"charging_station": "Ladesäule", "fuel": "Tankstelle"}
 # Gewicht für die Zuordnung „nächster Ort“: Städte ziehen weiter als Dörfer
 TOWN_WEIGHT = {"city": 4.0, "town": 2.0, "village": 1.0}
+# Ortsteile und Dörfer: „Hauptstraße 5 Büderich“ soll auch finden, wenn in der Adresse nur „Werl“ steht
+LOCALITY_TYPES = {"suburb", "borough", "quarter", "village", "hamlet", "neighbourhood", "town"}
+LOCALITY_KM = 2.5
 STREET_TYPES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
                 "residential", "living_street", "pedestrian", "service", "track",
                 "footway", "cycleway", "path", "road"}
@@ -53,6 +56,7 @@ class Collector(osmium.SimpleHandler):
         self.rows = []
         self.streets = {}  # (name, gerundete Position) -> (lat, lon)
         self.towns = []    # (lat, lon, name, gewicht) – für „Straße, Ort“
+        self.localities = []  # (lat, lon, name) – Ortsteile/Dörfer, nur als zusätzliche Suchwörter
         self.n = 0
 
     def flush(self, force=False):
@@ -70,6 +74,8 @@ class Collector(osmium.SimpleHandler):
         place = tags.get("place")
         if name and place in TOWN_WEIGHT:
             self.towns.append((lat, lon, name, TOWN_WEIGHT[place]))
+        if name and place in LOCALITY_TYPES:
+            self.localities.append((lat, lon, name))
         if name and place in PLACE_RANK:
             detail = tags.get("is_in:city") or tags.get("addr:city") or ""
             self.rows.append(("place", name, detail, place, lat, lon, PLACE_RANK[place], None))
@@ -160,6 +166,28 @@ class TownIndex:
         return best or ""
 
 
+class NearestIndex:
+    """Nächster Ortsteil/Dorf im Umkreis LOCALITY_KM (für zusätzliche Suchwörter)."""
+    CELL = 0.05
+
+    def __init__(self, points):
+        self.grid = {}
+        for p in points:
+            self.grid.setdefault((int(p[0] // self.CELL), int(p[1] // self.CELL)), []).append(p)
+
+    def find(self, lat, lon):
+        cx, cy = int(lat // self.CELL), int(lon // self.CELL)
+        k = math.cos(math.radians(lat))
+        best, best_d = None, LOCALITY_KM
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for p in self.grid.get((cx + dx, cy + dy), ()):
+                    d = math.hypot(p[0] - lat, (p[1] - lon) * k) * 111.0
+                    if d < best_d:
+                        best, best_d = p[2], d
+        return best
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("pbf")
@@ -176,7 +204,8 @@ def main():
         CREATE TABLE places (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
             detail TEXT, category TEXT, lat REAL NOT NULL, lon REAL NOT NULL, rank INTEGER NOT NULL,
             extra TEXT);
-        CREATE VIRTUAL TABLE places_fts USING fts4(text, tokenize=unicode61);
+        -- ohne eigene Textkopie (content="") und ohne Ranking-Tabelle: spart rund ein Drittel
+        CREATE VIRTUAL TABLE places_fts USING fts4(text, content="", matchinfo=fts3, tokenize=unicode61);
     """)
     c = Collector(db)
     c.apply_file(a.pbf, locations=True, idx="flex_mem")
@@ -200,11 +229,23 @@ def main():
             fix.clear()
     db.executemany("UPDATE places SET detail=? WHERE id=?", fix)
     # FTS4 (statt FTS5), weil die eingebaute SQLite von Android nur FTS3/FTS4 sicher kann
-    rows = db.execute("SELECT id, name || ' ' || coalesce(detail,'') FROM places").fetchall()
-    db.executemany("INSERT INTO places_fts(docid, text) VALUES (?,?)",
-                   ((i, normalize(t)) for i, t in rows))
-    db.execute("CREATE INDEX places_kind ON places(kind, rank)")
-    db.executemany("INSERT INTO metadata VALUES (?,?)", [("name", a.name), ("schema", "3")])
+    loc = NearestIndex(c.localities)
+
+    def fts_rows():
+        cur = db.cursor()
+        for i, kind, text, lat, lon in cur.execute(
+                "SELECT id, kind, name || ' ' || coalesce(detail,''), lat, lon FROM places"):
+            if kind in ("address", "street", "poi"):
+                extra = loc.find(lat, lon)
+                if extra and extra not in text:
+                    text = f"{text} {extra}"
+            yield i, normalize(text)
+    rows = list(fts_rows())
+    db.executemany("INSERT INTO places_fts(docid, text) VALUES (?,?)", rows)
+    del rows
+    # Nur für die Kategorie-Suche („Bahnhöfe in der Nähe“): kleiner Teilindex über die POIs
+    db.execute("CREATE INDEX poi_cat ON places(category, lat) WHERE kind = 'poi'")
+    db.executemany("INSERT INTO metadata VALUES (?,?)", [("name", a.name), ("schema", "4")])
     db.commit()
     db.execute("INSERT INTO places_fts(places_fts) VALUES('optimize')")
     db.commit()

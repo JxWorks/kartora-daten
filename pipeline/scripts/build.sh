@@ -129,6 +129,15 @@ if want graph; then
      && osmium tags-filter -O -o '$WORK/pbf/{}.cams.osm.pbf' '$WORK/pbf/{}.buffer.osm.pbf' n/highway=speed_camera \
      && $PY '$S/add_cameras.py' '$WORK/pbf/{}.cams.osm.pbf' '$DIST/{}.graph.sqlite' \
      && rm -f '$WORK/pbf/{}.buffer.osm.pbf' '$WORK/pbf/{}.cams.osm.pbf'"
+  step "Fernstraßennetz des Landes"
+  graphs=""; for id in $IDS; do graphs="$graphs $DIST/$id.graph.sqlite"; done
+  $PY "$S/build_route.py" fern "$DIST/fern-$COUNTRY.route" $graphs
+  step "Kompakte Straßennetze für die App"
+  printf '%s\n' $IDS | xargs -P "$PARALLEL" -I{} sh -c \
+    "$PY '$S/build_route.py' region '$DIST/{}.graph.sqlite' '$WORK/regions/{}.exact.geojson' '$DIST/{}.route'"
+  rm -f "$DIST"/*.graph.sqlite
+  # gepackt übertragen, die App entpackt
+  gzip -6 -f "$DIST"/*.route
 fi
 
 # ------------------------------------------------------------- 5. Suche
@@ -137,7 +146,8 @@ if want search; then
   extract_batched "$WORK/regions/osmium-extract.json"
   step "Suchdatenbanken (${PARALLEL} parallel)"
   printf '%s\n' $IDS | xargs -P "$PARALLEL" -I{} sh -c \
-    "$PY '$S/build_search.py' '$WORK/pbf/{}.osm.pbf' '$DIST/{}.search.sqlite' --name {} && rm -f '$WORK/pbf/{}.osm.pbf'"
+    "$PY '$S/build_search.py' '$WORK/pbf/{}.osm.pbf' '$DIST/{}.search.sqlite' --name {} && rm -f '$WORK/pbf/{}.osm.pbf' \
+     && gzip -6 -f '$DIST/{}.search.sqlite'"
 fi
 
 # ------------------------------------------------- 6. Teil-Manifest des Landes

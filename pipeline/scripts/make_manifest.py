@@ -13,7 +13,9 @@ manifest.json (schema 2):
     "regions":   [{"id": "nw", "country": "de", "name": "...", "bounds": [...], "bytes": 123, "files": [Datei...]}, ...],
     "base": [Datei...]   # alle Übersichtskarten (für ältere App-Versionen)
   }
-  Datei = {"kind": "map|graph|search", "path": "<URL oder Name>", "bytes": n, "sha256": "..."}
+  Datei = {"kind": "map|route|search", "path": "<URL oder Name>", "bytes": n (Download), "size": n (entpackt),
+           "sha256": "..." (der geladenen Datei), "gz": true (gepackt, nach dem Laden entpacken)}
+  Länder-"base": Übersichtskarte und Fernstraßennetz (fern-xx.route) des Landes.
 """
 import argparse
 import json
@@ -23,13 +25,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-KINDS = (("map", "map.mbtiles"), ("graph", "graph.sqlite"), ("search", "search.sqlite"))
+KINDS = (("map", "map.mbtiles"), ("route", "route.gz"), ("search", "search.sqlite.gz"))
 
 
 def file_entry(dist: Path, name: str, kind: str, prefix: str):
+    """gz-Dateien: bytes = Download, size = entpackt (aus dem gzip-Trailer; Dateien < 4 GB)."""
     from geo_common import sha256_file
     p = dist / name
-    return {"kind": kind, "path": prefix + name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+    e = {"kind": kind, "path": prefix + name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+    if name.endswith(".gz"):
+        with open(p, "rb") as f:
+            f.seek(-4, 2)
+            e["size"] = int.from_bytes(f.read(4), "little")
+        e["gz"] = True
+    else:
+        e["size"] = e["bytes"]
+    return e
 
 
 def part(a):
@@ -49,8 +60,9 @@ def part(a):
             "bytes": sum(f["bytes"] for f in files),
             "files": files,
         })
-    base_name = f"base-{country['id']}.map.mbtiles"
-    base = [file_entry(dist, base_name, "map", a.file_prefix)] if (dist / base_name).exists() else []
+    base = [file_entry(dist, name, kind, a.file_prefix)
+            for kind, name in (("map", f"base-{country['id']}.map.mbtiles"), ("route", f"fern-{country['id']}.route.gz"))
+            if (dist / name).exists()]
     out = {"country": {"id": country["id"], "name": country["name"], "base": base},
            "regions": regions, "osm_timestamp": a.osm_timestamp}
     (dist / f"part-{country['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=2))
