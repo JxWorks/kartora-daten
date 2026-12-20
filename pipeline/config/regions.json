@@ -175,7 +175,7 @@
             "id": "cz",
             "name": "Tschechien",
             "path": "europe/czech-republic",
-            "enabled": false,
+            "enabled": true,
             "regions": [
                 {
                     "id": "cz",
