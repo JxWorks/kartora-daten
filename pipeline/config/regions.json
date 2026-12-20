@@ -188,7 +188,7 @@
             "id": "pl",
             "name": "Polen",
             "path": "europe/poland",
-            "enabled": false,
+            "enabled": true,
             "regions": [
                 {
                     "id": "pl",
