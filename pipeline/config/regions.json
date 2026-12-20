@@ -162,7 +162,7 @@
             "id": "dk",
             "name": "Dänemark",
             "path": "europe/denmark",
-            "enabled": false,
+            "enabled": true,
             "regions": [
                 {
                     "id": "dk",
