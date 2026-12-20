@@ -136,7 +136,7 @@
             "id": "bel",
             "name": "Belgien",
             "path": "europe/belgium",
-            "enabled": false,
+            "enabled": true,
             "regions": [
                 {
                     "id": "bel",
